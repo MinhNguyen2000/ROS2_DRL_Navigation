@@ -18,6 +18,7 @@ import numpy as np
 import torch
 from stable_baselines3 import TD3
 from stable_baselines3.common.noise import NormalActionNoise
+from stable_baselines3.common.vec_env import VecNormalize
 
 import nav2d  # noqa: F401  (registers Nav2D-v0)
 from utils import make_env
@@ -59,6 +60,8 @@ def main():
     ap.add_argument("--learning-starts", type=int, default=20_000)
     ap.add_argument("--act-noise", type=float, default=0.1)
     ap.add_argument("--out", default=os.path.join(HERE, "results", "Nav2D_TD3_SB3_p14"))
+    ap.add_argument("--resume", action="store_true",
+                    help="continue the run folder from its last complete checkpoint (or start it if it has none)")
     ap.add_argument("--reward", action="append", default=[], metavar="KEY=VALUE",
                     help="override one reward option, e.g. rew_obst_scale=-25 (repeatable); saved in config.json")
     args = ap.parse_args()
@@ -70,43 +73,103 @@ def main():
         reward[key] = float(value)
 
     run_dir = os.path.join(args.out, args.name)
-    os.makedirs(run_dir, exist_ok=False)
     tb_dir = os.path.join(args.out + "_tensorboard")
-
-    env = make_env(env_id="Nav2D-v0", n_proc=args.n_envs, seed=args.seed, max_episode_steps=MAX_EPISODE_STEPS,
-                   reward_scale_options=reward, randomization_options=RANDOMIZATION, obstacle_options=OBSTACLES,
-                   normalize=True, norm_reward=False, extra_env_kwargs=ENV_KWARGS)
-    n_actions = env.get_attr("action_space")[0].shape[0]
+    progress_path = os.path.join(run_dir, "progress.json")
+    resuming = args.resume and os.path.exists(progress_path)
+    if os.path.exists(run_dir) and not args.resume:
+        raise SystemExit(f"{run_dir} exists; pass --resume to continue it")
+    os.makedirs(run_dir, exist_ok=True)
 
     hyper = dict(learning_rate=args.lr, buffer_size=2_000_000, learning_starts=args.learning_starts, batch_size=256,
                  tau=3e-3, gamma=0.99, train_freq=1, gradient_steps=max(1, int(round(args.n_envs * args.utd))),
                  policy_delay=4, target_policy_noise=0.05, target_noise_clip=0.25, act_noise_std=args.act_noise,
                  net_arch=[512, 256])
-    config = {"name": args.name, "seed": args.seed, "args": vars(args), "env_kwargs": ENV_KWARGS, "reward": reward,
-              "obstacles": OBSTACLES, "max_episode_steps": MAX_EPISODE_STEPS, "hyperparameters": hyper,
-              "code": git_state(), "started": datetime.now().isoformat(timespec="seconds")}
-    with open(os.path.join(run_dir, "config.json"), "w") as f:
-        json.dump(config, f, indent=2)
+    config = {"name": args.name, "seed": args.seed, "args": {k: v for k, v in vars(args).items() if k != "resume"},
+              "env_kwargs": ENV_KWARGS, "reward": reward, "obstacles": OBSTACLES,
+              "max_episode_steps": MAX_EPISODE_STEPS, "hyperparameters": hyper}
 
-    model = TD3("MlpPolicy", env, learning_rate=hyper["learning_rate"], buffer_size=hyper["buffer_size"],
-                learning_starts=hyper["learning_starts"], batch_size=hyper["batch_size"], tau=hyper["tau"],
-                gamma=hyper["gamma"], train_freq=hyper["train_freq"], gradient_steps=hyper["gradient_steps"],
-                action_noise=NormalActionNoise(mean=np.zeros(n_actions), sigma=args.act_noise * np.ones(n_actions)),
-                policy_delay=hyper["policy_delay"], target_policy_noise=hyper["target_policy_noise"],
-                target_noise_clip=hyper["target_noise_clip"], verbose=0, seed=args.seed, device="cuda",
-                policy_kwargs=dict(activation_fn=torch.nn.ReLU, net_arch=dict(pi=hyper["net_arch"], qf=hyper["net_arch"])),
-                tensorboard_log=tb_dir)
+    if resuming:
+        with open(os.path.join(run_dir, "config.json")) as f:
+            saved = json.load(f)
+        # every setting must match the folder's config.json, except --total-steps (a run may be extended)
+        same = lambda d: {k: v for k, v in d.items() if k != "total_steps"}
+        for key in ("seed", "args", "env_kwargs", "reward", "obstacles", "max_episode_steps", "hyperparameters"):
+            new_value, old_value = json.loads(json.dumps(config[key])), saved[key]
+            if key == "args":
+                new_value, old_value = same(new_value), same(old_value)
+            if new_value != old_value:
+                raise SystemExit(f"--resume: {key} differs from {run_dir}/config.json; refusing to mix settings")
+        with open(progress_path) as f:
+            progress = json.load(f)
+        if progress["steps"] >= args.total_steps:
+            print(f"{args.name}: already finished ({progress['steps']} steps)", flush=True)
+            return
+        tag = progress["last_tag"]
+        # new environment seed per resume, so the resumed part does not replay the episodes of the first part
+        env_seed = args.seed + 1000 * (len(progress["resumes"]) + 1)
+        env = make_env(env_id="Nav2D-v0", n_proc=args.n_envs, seed=env_seed, max_episode_steps=MAX_EPISODE_STEPS,
+                       reward_scale_options=reward, randomization_options=RANDOMIZATION, obstacle_options=OBSTACLES,
+                       normalize=False, extra_env_kwargs=ENV_KWARGS)
+        env = VecNormalize.load(os.path.join(run_dir, f"norm_stats_{tag}.pkl"), env)
+        env.training = True
+        env.norm_reward = False
+        model = TD3.load(os.path.join(run_dir, f"run_{tag}"), env=env, device="cuda", tensorboard_log=tb_dir)
+        model.load_replay_buffer(os.path.join(run_dir, "replay_buffer.pkl"))
+        n_actions = env.action_space.shape[0]
+        model.action_noise = NormalActionNoise(mean=np.zeros(n_actions), sigma=args.act_noise * np.ones(n_actions))
+        progress["resumes"].append({"at_steps": progress["steps"], "total_steps": args.total_steps,
+                                    "time": datetime.now().isoformat(timespec="seconds"),
+                                    "env_seed": env_seed,
+                                    # ReplayBuffer.size() counts rows of n_envs transitions each
+                                    "buffer_transitions": int(model.replay_buffer.size() * model.n_envs),
+                                    "code": git_state()})
+        print(f"{args.name}: resumed from {tag} ({model.num_timesteps} steps, buffer {model.replay_buffer.size() * model.n_envs} transitions)", flush=True)
+    else:
+        config["code"] = git_state()
+        config["started"] = datetime.now().isoformat(timespec="seconds")
+        with open(os.path.join(run_dir, "config.json"), "w") as f:
+            json.dump(config, f, indent=2)
+        progress = {"steps": 0, "last_tag": None, "resumes": []}
+        env = make_env(env_id="Nav2D-v0", n_proc=args.n_envs, seed=args.seed, max_episode_steps=MAX_EPISODE_STEPS,
+                       reward_scale_options=reward, randomization_options=RANDOMIZATION, obstacle_options=OBSTACLES,
+                       normalize=True, norm_reward=False, extra_env_kwargs=ENV_KWARGS)
+        n_actions = env.get_attr("action_space")[0].shape[0]
+        model = TD3("MlpPolicy", env, learning_rate=hyper["learning_rate"], buffer_size=hyper["buffer_size"],
+                    learning_starts=hyper["learning_starts"], batch_size=hyper["batch_size"], tau=hyper["tau"],
+                    gamma=hyper["gamma"], train_freq=hyper["train_freq"], gradient_steps=hyper["gradient_steps"],
+                    action_noise=NormalActionNoise(mean=np.zeros(n_actions), sigma=args.act_noise * np.ones(n_actions)),
+                    policy_delay=hyper["policy_delay"], target_policy_noise=hyper["target_policy_noise"],
+                    target_noise_clip=hyper["target_noise_clip"], verbose=0, seed=args.seed, device="cuda",
+                    policy_kwargs=dict(activation_fn=torch.nn.ReLU, net_arch=dict(pi=hyper["net_arch"], qf=hyper["net_arch"])),
+                    tensorboard_log=tb_dir)
 
-    t0 = time.time()
-    done_steps = 0
-    while done_steps < args.total_steps:
-        chunk = min(args.ckpt_every, args.total_steps - done_steps)
-        model.learn(total_timesteps=chunk, tb_log_name=args.name, reset_num_timesteps=False)
-        done_steps += chunk
-        tag = f"{done_steps // 1000}k"
-        model.save(os.path.join(run_dir, f"run_{tag}"))
-        model.get_env().save(os.path.join(run_dir, f"norm_stats_{tag}.pkl"))
-        print(f"{args.name}: {done_steps} steps, {time.time() - t0:.0f} s, {done_steps / (time.time() - t0):.0f} steps/s", flush=True)
+    def atomic(path, save):
+        """write through a temporary name, flush it to disk and rename, so a crash or a hard reset never leaves a
+        half-written file under the final name"""
+        tmp = os.path.join(run_dir, ".tmp_" + os.path.basename(path))
+        save(tmp)
+        with open(tmp, "rb") as f:
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+
+    def write_json(path, data):
+        with open(path, "w") as f:
+            json.dump(data, f, indent=2)
+
+    t0, start_steps = time.time(), progress["steps"]
+    while progress["steps"] < args.total_steps:
+        target = min(args.total_steps, (progress["steps"] // args.ckpt_every + 1) * args.ckpt_every)
+        model.learn(total_timesteps=target - model.num_timesteps, tb_log_name=args.name, reset_num_timesteps=False)
+        tag = f"{target // 1000}k"
+        # SB3 appends .zip and .pkl itself, so save to the bare temporary name and rename the file it wrote
+        atomic(os.path.join(run_dir, f"run_{tag}.zip"), lambda tmp: (model.save(tmp[:-4]), os.replace(tmp[:-4] + ".zip", tmp)))
+        atomic(os.path.join(run_dir, f"norm_stats_{tag}.pkl"), lambda tmp: model.get_env().save(tmp))
+        atomic(os.path.join(run_dir, "replay_buffer.pkl"), lambda tmp: (model.save_replay_buffer(tmp[:-4]), os.replace(tmp[:-4] + ".pkl", tmp)))
+        progress.update(steps=target, last_tag=tag, num_timesteps=int(model.num_timesteps),
+                        updated=datetime.now().isoformat(timespec="seconds"))
+        atomic(progress_path, lambda tmp: write_json(tmp, progress))
+        rate = (progress["steps"] - start_steps) / (time.time() - t0)
+        print(f"{args.name}: {progress['steps']} steps, {time.time() - t0:.0f} s, {rate:.0f} steps/s", flush=True)
     env.close()
 
 

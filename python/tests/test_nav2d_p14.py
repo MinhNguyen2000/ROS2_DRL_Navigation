@@ -196,5 +196,40 @@ class ShapedReward(unittest.TestCase):
         self.assertAlmostEqual(costs[-1], 0.05 * (1 / 0.2 - 1.0), places=6)
 
 
+class TrainingResume(unittest.TestCase):
+    """train a few thousand steps, resume, and check that progress continues (needs CUDA, about a minute)"""
+
+    def run_train(self, out, *extra):
+        cmd = [sys.executable, "train_td3_a1.py", "--name", "t", "--seed", "1", "--n-envs", "2", "--lr", "3e-4",
+               "--utd", "0.25", "--learning-starts", "500", "--ckpt-every", "2000", "--out", out, *extra]
+        return subprocess.run(cmd, cwd=ENV_DIR, capture_output=True, text=True)
+
+    def test_stop_and_resume(self):
+        import json
+        out = tempfile.mkdtemp()
+        run_dir = os.path.join(out, "t")
+        r = self.run_train(out, "--total-steps", "4000")
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        r = self.run_train(out, "--total-steps", "6000")                # existing folder without --resume
+        self.assertNotEqual(r.returncode, 0)
+        r = self.run_train(out, "--total-steps", "6000", "--resume")
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        with open(os.path.join(run_dir, "progress.json")) as f:
+            progress = json.load(f)
+        self.assertEqual(progress["steps"], 6000)
+        self.assertEqual(len(progress["resumes"]), 1)
+        self.assertEqual(progress["resumes"][0]["at_steps"], 4000)
+        self.assertGreaterEqual(progress["resumes"][0]["buffer_transitions"], 4000)
+        self.assertGreaterEqual(progress["num_timesteps"], 6000)
+        for f in ("run_2k.zip", "run_4k.zip", "run_6k.zip", "norm_stats_6k.pkl", "replay_buffer.pkl"):
+            self.assertTrue(os.path.exists(os.path.join(run_dir, f)), f)
+        self.assertFalse([f for f in os.listdir(run_dir) if f.startswith(".tmp_")])
+        r = self.run_train(out, "--total-steps", "6000", "--resume")    # finished: nothing to do
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertIn("already finished", r.stdout)
+        r = self.run_train(out, "--total-steps", "8000", "--resume", "--lr", "1e-3")   # mixed settings refused
+        self.assertNotEqual(r.returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
