@@ -6,7 +6,7 @@ Differences from gym_TD3.py (the paper's training script), each tied to a diagno
 personal_hub notes/drl_method_improvement_advice_20261105.md:
   R1  control_dt 0.1 s (sim_dt 0.01 s), velocity scales 0.5 m/s and 1 rad/s, 600 steps per episode (60 s)
   R2  reward normalisation off, rewards scaled by hand (goal +10, collision -15)
-  R3  potential-based progress and heading terms
+  R3  progress and heading terms as potential differences with discount 1 (a signed progress reward)
   R4  continuous obstacle cost instead of the switch at d_safe
 Everything else (obstacles, arena, observation, TD3 network and most hyperparameters) is as in the paper.
 Each run writes config.json (all options, the seed and the code version) next to its checkpoints.
@@ -24,8 +24,10 @@ from utils import make_env
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# shaping_gamma 1.0: with 0.99 the first A1 run (a1_s101, 2026-11-06) learned to stand still, because the potential
+# shaping then pays (1 - 0.99) * k_d * d_goal per step for doing nothing (+0.05 per step at 5 m), more than the time cost
 ENV_KWARGS = dict(control_dt=0.1, sim_dt=0.01, linear_scale=0.5, angular_scale=1.0,
-                  reward_mode="shaped", shaping_gamma=0.99)
+                  reward_mode="shaped", shaping_gamma=1.0)
 
 REWARD = dict(rew_goal_scale=10.0, rew_obst_scale=-15.0, rew_time=-0.01, rew_act_diff=-0.05,
               rew_pot_dist=1.0, rew_pot_head=0.5, rew_safety_scale=0.05, safety_influence=1.0)

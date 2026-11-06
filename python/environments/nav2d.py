@@ -44,7 +44,7 @@ class Nav2D(MujocoEnv):
                  linear_scale: float = 2.0,             # m/s for a normalized linear action of 1
                  angular_scale: float = 3.0,            # rad/s for a normalized angular action of 1
                  reward_mode: str = "legacy",           # "legacy" = switching reward of the paper, "shaped" = potential-based reward
-                 shaping_gamma: float = 0.99,           # discount used in the potential-based shaping, must equal the TD3 gamma
+                 shaping_gamma: float = 0.99,           # discount in F = g*phi(s') - phi(s). 1.0 = signed progress reward; below 1 a robot standing still at distance d earns (1-g)*k*d per step
                  info_pose: bool = False                # put the agent's xy position in info["agent_xy"] at every step (evaluation only)
                 ):
         ''' class constructor to initialize the environment (Mujoco model and data), the observation space, and renderer

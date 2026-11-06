@@ -161,6 +161,17 @@ class ShapedReward(unittest.TestCase):
             total += env.step(np.array([0.0, w], dtype=np.float32))[1]
         self.assertAlmostEqual(total, 0.0, places=5)     # back at the same pose, nothing gained
 
+    def test_standing_still_has_no_stationary_bonus(self):
+        # with a shaping discount below 1 a robot that does nothing earns (1 - gamma) * k * d per step
+        for gamma, expect_bonus in ((0.99, True), (1.0, False)):
+            env = place(shaped_env(gamma, rew_time=-0.01), x=-2.0, y=0.0, yaw=0.0, goal=(2.0, 0.0))
+            _, r, _, _, _ = env.step(np.array([0.0, 0.0], dtype=np.float32))
+            time_cost = -0.02                                  # stalled: the time cost is doubled
+            if expect_bonus:
+                self.assertAlmostEqual(r, time_cost + (1 - gamma) * 4.0, places=6)
+            else:
+                self.assertAlmostEqual(r, time_cost, places=6)
+
     def test_collision_has_no_shaping_bonus(self):
         # one step into an obstacle: the shaping part must be the step's own potential change, not +k*d
         env = shaped_env(0.99, rew_obst_scale=-15.0)
