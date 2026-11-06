@@ -64,3 +64,5 @@ recorded_paths/
 
 # testing directory - can be kept local, just for playing around with newer features and stuff:
 python/environments/testing/
+# MuJoCo log written to the working directory
+MUJOCO_LOG.TXT
