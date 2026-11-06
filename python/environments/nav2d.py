@@ -44,7 +44,8 @@ class Nav2D(MujocoEnv):
                  linear_scale: float = 2.0,             # m/s for a normalized linear action of 1
                  angular_scale: float = 3.0,            # rad/s for a normalized angular action of 1
                  reward_mode: str = "legacy",           # "legacy" = switching reward of the paper, "shaped" = potential-based reward
-                 shaping_gamma: float = 0.99            # discount used in the potential-based shaping, must equal the TD3 gamma
+                 shaping_gamma: float = 0.99,           # discount used in the potential-based shaping, must equal the TD3 gamma
+                 info_pose: bool = False                # put the agent's xy position in info["agent_xy"] at every step (evaluation only)
                 ):
         ''' class constructor to initialize the environment (Mujoco model and data), the observation space, and renderer
         
@@ -196,6 +197,7 @@ class Nav2D(MujocoEnv):
                      obs_pos = self._obstacle_loc)
         self.model = env.model
         self.control_dt = control_dt
+        self.info_pose = info_pose
         self.linear_scale = linear_scale
         self.angular_scale = angular_scale
         if control_dt is not None:
@@ -690,6 +692,8 @@ class Nav2D(MujocoEnv):
         
         # initialize info:
         info = {}
+        if self.info_pose:
+            info["agent_xy"] = np.array(self.agent_pose[:2], dtype=np.float64)
 
         if term:
             info["is_success"]          = bool(distance_cond)        # if successful
