@@ -17,7 +17,6 @@ import torch
 import gymnasium as gym
 from gymnasium.wrappers import RescaleAction
 import nav2d        # Have to import the nav2d Python script, else we can't make env
-import nav2d_testing
 from utils import make_env, AdvanceEnvCallback
 import numpy as np
 import os, re, json, time
@@ -51,52 +50,65 @@ def main():
         "model_dir":        "Nav2D_TD3_SB3_results",
         "tensorboard_dir":  "Nav2D_TD3_SB3_tensorboard"}
 
-    # REWARD FOR OBSTACLE FREE ENVIRONMENT
-    default_reward_scale = {
-        "rew_dist_scale":           0.5,
-        "rew_dist_approach_scale":  0.0,
-        "rew_head_scale":           1.0,
-        "rew_head_approach_scale":  0.0,
-        "rew_obs_dist_scale":       0.0,
-        "rew_time":                 -0.25,
-        "rew_goal_scale":           3_000.0,
-        "rew_obst_scale":           -500.0
-        }
-    
-    # REWARD FOR OBSTACLE ENVIRONMENT
+    # # REWARD FOR OBSTACLE FREE ENVIRONMENT
     # default_reward_scale = {
-    #     "rew_dist_scale":           0.0,
-    #     "rew_dist_approach_scale":  100.0,
-    #     "rew_head_scale":           0.0,
-    #     "rew_head_approach_scale":  200.0,
-    #     "rew_obs_dist_scale":       20.0,
-    #     "rew_time":                 -2.0,
+    #     "rew_dist_scale":           0.5,
+    #     "rew_dist_approach_scale":  0.0,
+    #     "rew_head_scale":           1.0,
+    #     "rew_head_approach_scale":  0.0,
+    #     "rew_obs_dist_scale":       0.0,
+    #     "rew_time":                 -0.25,
     #     "rew_goal_scale":           3_000.0,
     #     "rew_obst_scale":           -500.0
     #     }
+    
+    # REWARD FOR OBSTACLE ENVIRONMENT
+    default_reward_scale = {
+        "rew_dist_scale":           0.0,
+        "rew_dist_approach_scale":  200.0,
+        "rew_head_scale":           0.0,
+        "rew_head_approach_scale":  200.0,
+        "rew_obs_align_scale":      0.5,
+        "rew_obs_dist_scale":       0.0,
+        "rew_time":                 -0.5,
+        "rew_act_diff":             -0.5,
+        "rew_goal_scale":           3_000.0,
+        "rew_obst_scale":           -250.0
+    }
 
     default_randomization_options = {"randomization_freq": 1}
 
-    default_obstacle_options = {"n_obstacles": 0}
+    default_obstacle_options = {"n_obstacles": 10}
+
+    default_delta_bound_option = {
+        "delta_linear":     0.05,
+        "delta_angular":    0.05
+    }
     
-    def train(num_runs: int = 500,
-              steps_per_run: int = 20_000,
-              models_to_save: int = 25,
-              hyperparam_dict: dict = default_hyperparam_dict,
-              reward_scale: dict = default_reward_scale,
-              randomization_options: dict = default_randomization_options,
-              obstacle_options: dict = default_obstacle_options
-              ):
+    def train(
+            num_runs: int = 500,
+            steps_per_run: int = 20_000,
+            models_to_save: int = 25,
+            hyperparam_dict: dict = default_hyperparam_dict,
+            reward_scale: dict = default_reward_scale,
+            randomization_options: dict = default_randomization_options,
+            obstacle_options: dict = default_obstacle_options,
+            delta_bound_option: dict = default_delta_bound_option,
+            ):
         
         BASE_SEED = int(time.time())
 
-        env = make_env(n_proc=20,
-                       seed=BASE_SEED,
-                       max_episode_steps=2_500,
-                       reward_scale=reward_scale,
-                       randomization_options=randomization_options,
-                       obstacle_options=obstacle_options,
-                       normalize=True)
+        env = make_env(
+            env_id="Nav2D-v0",
+            n_proc=24,
+            seed=BASE_SEED,
+            max_episode_steps=2_500,
+            reward_scale_options=reward_scale,
+            randomization_options=randomization_options,
+            obstacle_options=obstacle_options,
+            delta_bound_options=delta_bound_option,
+            normalize=True
+        )
     
         n_actions = env.get_attr("action_space")[0].shape[0]        # obtain the size of the action_space from the list of action_space among the n_proc subprocess envs
 
@@ -170,9 +182,11 @@ def main():
         else:
             data = {result_number: ""}
 
-        hyperparam_codified = f"{learning_rate}_{buffer_size}_{learning_starts}_{batch_size}_{tau}_{gamma}_"
+        hyperparam_codified  = f"{learning_rate}_{buffer_size}_{learning_starts}_{batch_size}_{tau}_{gamma}_"
         hyperparam_codified += f"{train_freq}_{gradient_steps}_{act_noise_std}_{n_steps}_{policy_delay}_{target_policy_noise}_{target_noise_clip}_"
-        hyperparam_codified += f"{reward_scale['rew_dist_scale']}_{reward_scale['rew_dist_approach_scale']}_{reward_scale['rew_head_scale']}_{reward_scale['rew_head_approach_scale']}_{reward_scale['rew_obs_dist_scale']}_{reward_scale['rew_time']}_{reward_scale['rew_goal_scale']}_{reward_scale['rew_obst_scale']}_"
+        hyperparam_codified += f"{reward_scale['rew_dist_scale']}_{reward_scale['rew_dist_approach_scale']}_{reward_scale['rew_head_scale']}_{reward_scale['rew_head_approach_scale']}_"
+        hyperparam_codified += f"{reward_scale['rew_obs_dist_scale']}_{reward_scale['rew_obs_align_scale']}_"
+        hyperparam_codified += f"{reward_scale['rew_time']}_{reward_scale['rew_act_diff']}_{reward_scale['rew_goal_scale']}_{reward_scale['rew_obst_scale']}_"
         hyperparam_codified += f"{randomization_options['randomization_freq']}_{obstacle_options['n_obstacles']}"
 
         timestamp = datetime.now().strftime("%y%m%d_%H%M")
@@ -394,9 +408,9 @@ def main():
 
     # RUN ONE TRAINING
     for i in range(10):
-        train(num_runs=250,
-              steps_per_run=20_000, 
-              models_to_save=10,
+        train(num_runs=1000,
+              steps_per_run=50_000, 
+              models_to_save=20,
               hyperparam_dict=default_hyperparam_dict,
               reward_scale=default_reward_scale,
               randomization_options=default_randomization_options,

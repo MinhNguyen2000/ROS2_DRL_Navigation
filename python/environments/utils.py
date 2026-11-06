@@ -12,45 +12,60 @@ from typing import List, Sequence, Dict
 from tbparse import SummaryReader
 
 default_reward_scale = {
-    "rew_dist_scale" : 0.0,               
-    "rew_dist_approach_scale" : 200.0,
-    "rew_head_scale" : 0.0,
-    "rew_head_approach_scale" : 200.0,  
-    "rew_goal_scale" : 3_000.0,          
-    "rew_obst_scale" : -250.0,
-    "rew_obs_dist_scale" : 0.0,
-    "rew_obs_align_scale" : 0.5,        
-    "rew_time" : -0.5} 
+    "rew_dist_scale":           0.0,
+    "rew_dist_approach_scale":  200.0,
+    "rew_head_scale":           0.0,
+    "rew_head_approach_scale":  200.0,
+    "rew_obs_align_scale":      0.5,
+    "rew_obs_dist_scale":       0.0,
+    "rew_time":                 -0.5,
+    "rew_act_diff":             -0.5,
+    "rew_goal_scale":           3_000.0,
+    "rew_obst_scale":           -250.0
+} 
 
 default_randomization_options = {"randomization_freq": 1}
 
 default_obstacle_options = {"n_obstacles": 0}
 
-def make_env(n_proc: int = 12,
-            seed: int = 42,
-            max_episode_steps: int = 3_000,
-            reward_scale: dict = default_reward_scale,
-            randomization_options: dict = default_randomization_options,
-            obstacle_options: dict = default_obstacle_options,
-            normalize: bool=True,
-            n_ray_groups: int = 18):
+default_delta_bound_options = {
+    "delta_linear": 0.01,
+    "delta_angular": 0.01
+}
 
-        print("Making subprocess vectorized environments!")
-        env = make_vec_env("Nav2D-v0", 
-                            n_envs=n_proc, 
-                            seed=seed,
-                            env_kwargs={"max_episode_steps": max_episode_steps,
-                                        "reward_scale_options": reward_scale,
-                                        "randomization_options": randomization_options,
-                                        "obstacle_options": obstacle_options,
-                                        "n_ray_groups" : n_ray_groups
-                                        },
-                            vec_env_cls=SubprocVecEnv, 
-                            vec_env_kwargs=dict(start_method='forkserver'))
+def make_env(
+    env_id: str = "Nav2D-v0",
+    n_proc: int = 12,
+    seed: int = 42,
+    max_episode_steps: int = 3_000,
+    reward_scale_options: dict = default_reward_scale,
+    randomization_options: dict = default_randomization_options,
+    obstacle_options: dict = default_obstacle_options,
+    delta_bound_options: dict = default_delta_bound_options,
+    normalize: bool=True,
+    n_ray_groups: int = 18,
+):
 
-        if normalize: env = VecNormalize(env, training=True, norm_obs=True, norm_reward=True)
+    print(f"Making {n_proc} subprocess vectorized environments!")
+    env = make_vec_env(
+        env_id=env_id, 
+        n_envs=n_proc, 
+        seed=seed,
+        env_kwargs={
+            "max_episode_steps":     max_episode_steps,
+            "reward_scale_options":  reward_scale_options,
+            "randomization_options": randomization_options,
+            "obstacle_options":      obstacle_options,
+            "delta_bound_options":   delta_bound_options,
+            "n_ray_groups" :         n_ray_groups
+        }, 
+        vec_env_cls=SubprocVecEnv,
+        vec_env_kwargs=dict(start_method='forkserver')
+    )
 
-        return env
+    if normalize: env = VecNormalize(env, training=True, norm_obs=True, norm_reward=True)
+
+    return env
 
 class AdvanceEnvCallback(BaseCallback):
     """
@@ -298,11 +313,11 @@ class TensorBoardParser():
 
         mean = aligned.mean(axis=1)     # axis=1 find statistics across runs (columns)
 
+        std = aligned.std(axis=1)
         if band == "minmax":
             low = aligned.min(axis=1)
             high = aligned.max(axis=1)
         elif band == "std":
-            std = aligned.std(axis=1)
             low = mean-std
             high = mean+std
         else:
@@ -312,6 +327,7 @@ class TensorBoardParser():
             {
                 'step': aligned.index.values,
                 'mean': mean.values,
+                'std': std,
                 'low': low.values,
                 'high': high.values
             }

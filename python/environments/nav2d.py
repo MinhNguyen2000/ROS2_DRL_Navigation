@@ -1,6 +1,8 @@
 # import the MakeEnv class written by Matt
 # from environments import MakeEnv
 
+# TODO - change rew_obs_align from min(1, np.abs(v_ang)) to 1 when the agent is aligned with the obstacle and has some turning away vel
+
 from typing import Sequence
 import numpy as np 
 import gymnasium as gym
@@ -16,6 +18,17 @@ class Nav2D(MujocoEnv):
 
     def __init__(self, 
                  json_file: str = "environment_params.json",
+                 reward_scale_options: dict[str, float] | None = None,
+                 randomization_options: dict[str, float] | None = None,
+                 obstacle_options: dict[str, int] = {"n_obstacles": 0},
+                 n_ray_groups: int = 18,
+
+                 # action_mode options: "direct" for raw action output or "delta" for learning action residual
+                 action_mode: str = "direct", 
+                 delta_bound_options: dict[str, int] | None = None,     # delta_action in case action_mode is 'delta'
+
+                 # renderer options
+                 visual_options: dict[int, bool] | None = None,
                  frame_skip: int = 2,
                  default_camera_config: dict[str, float | int] = {"azimuth" : 90.0, "elevation" : -90.0, "distance" : 3.0, "lookat" : [0.0, 0.0, 0.0]},
                  render_mode: str = "rgb_array",
@@ -23,11 +36,6 @@ class Nav2D(MujocoEnv):
                  height: int = 480,
                  camera_id: int | None = None,
                  camera_name: str | None = None,
-                 reward_scale_options: dict[str, float] | None = None,
-                 randomization_options: dict[str, float] | None = None,
-                 obstacle_options: dict[str, int] = {"n_obstacles": 0},
-                 visual_options: dict[int, bool] | None = None,
-                 n_ray_groups: int = 18,
                  is_eval: bool = False
                 ):
         ''' class constructor to initialize the environment (Mujoco model and data), the observation space, and renderer
@@ -36,6 +44,17 @@ class Nav2D(MujocoEnv):
             json_file:              a string that contains the name of the environment parameters json file, which
                                     contains compiler info, visual settings, and element settings (ground, wall, light, 
                                     agent, goal)
+            reward_scale_options:   a dictionary containing the value for each of the reward scale (dist, dist_app, head, head_app, and time)
+            randomization_options:  a dictionary containing the randomization frequency of the agent, goal, and obstacles
+            obstacle_options:       dict containing obstacle-related parameters (currently only "n_obstacles")
+            n_ray_groups:           the number of LiDAR groups to perform min-pooling on raw LiDAR data
+
+            action_mode:            selecting whether the policy directly generates output actions (set to 'direct') or 
+                                    action residual (set to 'delta)
+            delta_bound_options:    dict containing "delta_linear" and "delta_angular" limits for changes to linear and angular vel between
+                                    two time steps
+
+            visual_options:         arguments to pass to the MuJoCo renderer to enable/disable visual elements (actuator axes, LiDAR rays)
             frame_skip:             number of frames skipped in the gymnasium MuJoCo renderer
             default_camera_config:  a dict object that contains camera placement information, such as 
                                     ``azimuth``, ``elevation``, ``distance``, ``lookat``
@@ -44,9 +63,6 @@ class Nav2D(MujocoEnv):
             height:                 height of the rendering window
             camera_id:              id of the default camera in the rendering window
             camera_name:            name of the default camera in the rendering window
-            reward_scale_options:   a dictionary containing the value for each of the reward scale (dist, dist_app, head, head_app, and time)
-            randomization_options:  a dictionary containing the randomization frequency of the agent, goal, and obstacles
-            visual_options:         arguments to pass to the MuJoCo renderer to enable/disable visual elements (actuator axes, LiDAR rays)
             is_eval:                whether the environment is in evaluation mode, which alters the randomization scheme
         '''
 
@@ -63,8 +79,7 @@ class Nav2D(MujocoEnv):
         self.desired_clearance_angle = 80
         self.lidar_idx_threshold = int(self.desired_clearance_angle / self._ray_per_group)
 
-        self.linear_scale = 2
-        self.angular_scale = 3
+        self.action_mode = action_mode
 
         # --- load the simulation parameters
         dir_path = os.path.dirname(os.path.abspath(__file__))
@@ -118,6 +133,7 @@ class Nav2D(MujocoEnv):
         self.rew_head_approach_scale    = reward_scale_options.get("rew_head_approach_scale", 200)  if reward_scale_options else 200
         self.rew_obs_dist_scale         = reward_scale_options.get("rew_obs_dist_scale", 0)         if reward_scale_options else 0
         self.rew_obs_align_scale        = reward_scale_options.get("rew_obs_align_scale", 0.5)      if reward_scale_options else 0.5
+        self.rew_act_diff               = reward_scale_options.get("rew_act_diff", -0.5)            if reward_scale_options else -0.5
         self.rew_goal_scale             = reward_scale_options.get("rew_goal_scale", 3000)          if reward_scale_options else 3000
         self.rew_obst_scale             = reward_scale_options.get("rew_obst_scale", -200)          if reward_scale_options else -200
         self.rew_time                   = reward_scale_options.get("rew_time", -0.5)                if reward_scale_options else -0.5
@@ -166,6 +182,9 @@ class Nav2D(MujocoEnv):
         self.goal_id = self.model.body("goal").id
 
         # --- ACTION SPACE INITIALIZATION
+        # TODO - need to tune depending on the control frequency (higher frequency requires lower delta for smoother control)
+        self.delta_act_linear   = delta_bound_options.get("delta_linear",   0.01) if delta_bound_options else 0.01
+        self.delta_act_angular  = delta_bound_options.get("delta_angular",  0.01) if delta_bound_options else 0.01
         self._set_action_space()
 
         self.init_qpos = self.data.qpos.ravel().copy()
@@ -267,11 +286,22 @@ class Nav2D(MujocoEnv):
     
     def _set_action_space(self):
         ''' internal method to set the bounds on the agent's local x_linear and z_angular velocities'''
-        # set the low and high of the action space:
+        # set the low and high of the output action:
         self.action_low = np.array([0.0, -1.0], dtype = np.float32)
         self.action_high = np.array([1.0, 1.0], dtype = np.float32)
 
-        self.action_space = gym.spaces.Box(low = self.action_low, high = self.action_high, dtype = np.float32)
+        self.linear_scale = 2
+        self.angular_scale = 3
+
+        if self.action_mode == "direct":    # policy outputs direct velocities
+            self.action_space = gym.spaces.Box(low = self.action_low, high = self.action_high, dtype = np.float32)            
+        elif self.action_mode == "delta":   # policy outputs change in velocities
+            # Bounds on the action change
+            self.delta_act_low  = np.array([-self.delta_act_linear, -self.delta_act_angular], dtype = np.float32)
+            self.delta_act_high = np.array([ self.delta_act_linear,  self.delta_act_angular], dtype = np.float32)
+            self.action_space = gym.spaces.Box(low = self.delta_act_low, high = self.delta_act_high, dtype = np.float32)
+        else:
+            raise ValueError(f"Unknown action_mode: {self.action_mode!r}, expected 'direct' or 'delta'")
         return self.action_space
     
     def _set_goal_bound(self, ratio: float):
@@ -313,6 +343,8 @@ class Nav2D(MujocoEnv):
         # vx, vy, vz = self.data.qvel[0:3]
         # v_lin = np.sqrt(vx ** 2 + vy ** 2) / self.linear_scale
         # v_ang = vz / self.angular_scale
+
+        # previous velocities - linear and angular (robot-frame)
         v_lin = self.action_last[0]
         v_ang = self.action_last[1]
     
@@ -429,7 +461,8 @@ class Nav2D(MujocoEnv):
                 qpos_array[5+3*i:7+3*i] = obstacle_locs[i] - self._obstacle_loc[i]
                 qpos_array[7+3*i] = self.np_random.uniform(size = 1, low = -2 * np.pi, high = 2 * np.pi)
             
-            qvel_array[0:2] = self.np_random.uniform(size = 2, low = noise_low, high = noise_high)
+            qvel_array[0] = self.np_random.uniform(size = 1, low = 0.0,         high = noise_high)
+            qvel_array[1] = self.np_random.uniform(size = 1, low = noise_low,   high = noise_high)
 
             self.init_qpos = qpos_array
             self.init_qvel = qvel_array
@@ -499,11 +532,26 @@ class Nav2D(MujocoEnv):
             self.render()
         return ob, {}
 
+    def _resolve_velocity(self, action):
+        '''
+        Helper function to resolve the actual action command to handle different action modes. 
+        If action_mode is 'direct', DRL policy action is effectively the command velocities
+        If action_mode is 'delta', the DRL action output is added to the last velocity command and clipped
+        '''
+        if self.action_mode == 'direct':
+            action = np.clip(np.array(action, dtype=np.float32), self.action_low, self.action_high)
+        elif self.action_mode == 'delta':
+            action = np.clip(self.action_last + action, self.action_low, self.action_high)
+        else:
+            raise ValueError(f"Unknown action_mode: {self.action_mode!r}, expected 'direct' or 'delta'")
+        
+        return action
+
     def step(self, action):
         ''' method to execute one simulation step given the velocity command to the agent
 
         Arguments:
-            action: the control action sent to the robot in terms of the local linear and angular velocities
+            action: the control action sent to the robot (if action mode 'direct') or the control action residual (if action mode 'delta') in terms of the local linear and angular velocities
         
         Returns:
             tuple:
@@ -513,14 +561,14 @@ class Nav2D(MujocoEnv):
                 3. term (bool):         whether the episode is terminated
         '''
         # 1. move the simulation forward with the TRANSFORMED action (w.r.t. original frame)
-        # action_pre = np.array([0, 0, action[0]], dtype=np.float32)
+        action = self._resolve_velocity(action)      # resolve action depending on the action_mode
         action_pre = np.array([action[0], 0, action[1]], dtype = np.float32)
         action_rot = np.copy(action_pre)
 
         # get angle:
         theta = self.data.qpos[2]
 
-        # action transformed into global frame:
+        # action transformed into global frame to simulate x-y sliders in MuJoCo
         cos_theta = np.cos(theta, dtype = np.float32)
         sin_theta = np.sin(theta, dtype = np.float32)
         action_rot[0] = cos_theta * action_pre[0] - sin_theta * action_pre[1]
@@ -585,6 +633,7 @@ class Nav2D(MujocoEnv):
             rew = self.rew_obst_scale
         # dense reward shaping:
         else:
+            # ===== SWITCHING REWARD (environment w/ obstacles) =====
             #--- IF THE AGENT IS CLEAR OF OBSTACLES:
             if min_dist >= self.d_safe:
                 #--- DISTANCE APPROACH REWARD:
@@ -607,7 +656,9 @@ class Nav2D(MujocoEnv):
                     rew_obs_align = 1
                 else:
                     if (min_dist_idx < self.lidar_idx_threshold and v_ang > 0) or (min_dist_idx >= self.n_ray_groups - self.lidar_idx_threshold and v_ang < 0):
-                        rew_obs_align = min(1, np.abs(v_ang))
+                        # rew_obs_align = min(1, np.abs(v_ang))
+                        # TODO - Jul 29 testing a static reward to see if the policy can still learn to avoid obstacles without slamming angula vel
+                        rew_obs_align = 1
                     else:
                         rew_obs_align = 0
 
@@ -617,7 +668,7 @@ class Nav2D(MujocoEnv):
             
             #--- PENALIZE ABRUPT CHANGES IN VELOCITY:
             act_diff = np.abs(action - self.action_last)          # penalize both abrupt changes in linear and angular velocities
-            rew_act_diff = -0.25 * np.sum(act_diff ** 2)
+            rew_act_diff = self.rew_act_diff * np.sum(act_diff ** 2)
 
             #--- PENALIZE STALLING:
             if abs(action[0]) <= 0.05:
@@ -639,6 +690,27 @@ class Nav2D(MujocoEnv):
             rew += rew_time
             rew += rew_act_diff
 
+            # # ===== BASE REWARD (no-obstacle experiment) =====
+            # # --- state-based reward
+            # rew_dist_approach = max((self.d_goal_last - d_goal), 0)
+            # rew_head_approach = max((self.prev_abs_diff - abs_diff), 0)
+            # rew_dist = (self.d_init - d_goal) / self.d_init
+            # rew_head = 1 - np.tanh(2 * abs_diff / np.pi)
+
+            # self.rew_dist_approach_scaled   = rew_dist_approach * 75.0
+            # self.rew_head_approach_scaled   = rew_head_approach * 150.0
+            # self.rew_dist_scaled            = rew_dist * 0.5
+            # self.rew_head_scaled            = rew_head * 1.0
+
+            # rew_time = -0.25
+
+            # #--- TOTAL REWARD:
+            # rew = 0
+            # rew += self.rew_dist_approach_scaled
+            # rew += self.rew_head_approach_scaled
+            # rew += self.rew_obs_dist_scaled + self.rew_obs_align_scaled
+            # rew += rew_time
+
             # print to user:
             if self.render_mode == "human":
                 # observation debug
@@ -652,19 +724,19 @@ class Nav2D(MujocoEnv):
                 # print(lidar_obs)
 
                 # reward debug
-                print(f" @ episode {self.episode_counter} | "
-                      f"min_dist: {min_dist: 5.3f} in group {min_dist_idx:2d} | "
-                      f"action: ({action[0]: 5.3f}, {action[1]: 5.3f}) | "
-                    #   f"rew_dist: {self.rew_dist_scaled: 5.3f} | "
-                      f"r_dist_app: {self.rew_dist_approach_scaled: 5.3f} | "
-                    #   f"rew_head: {self.rew_head_scaled: 5.3f} | "
-                      f"r_head_app: {self.rew_head_approach_scaled: 5.3f} | "
-                      f"r_obs_dist: {self.rew_obs_dist_scaled: 5.3f} | "
-                      f"r_obs_align: {self.rew_obs_align_scaled: 5.3f} | "
-                      f"r_act_diff: {rew_act_diff: 5.3f} | "
-                      f"r_time: {self.rew_time: 4.2f} | "
-                      f"r_total: {rew: 5.3f}  ",
-                      end="\r")
+                # print(f" @ episode {self.episode_counter} | "
+                #       f"min_dist: {min_dist: 5.3f} in group {min_dist_idx:2d} | "
+                #       f"action: ({action[0]: 5.3f}, {action[1]: 5.3f}) | "
+                #     #   f"rew_dist: {self.rew_dist_scaled: 5.3f} | "
+                #       f"r_dist_app: {self.rew_dist_approach_scaled: 5.3f} | "
+                #     #   f"rew_head: {self.rew_head_scaled: 5.3f} | "
+                #       f"r_head_app: {self.rew_head_approach_scaled: 5.3f} | "
+                #       f"r_obs_dist: {self.rew_obs_dist_scaled: 5.3f} | "
+                #       f"r_obs_align: {self.rew_obs_align_scaled: 5.3f} | "
+                #       f"r_act_diff: {rew_act_diff: 5.3f} | "
+                #       f"r_time: {self.rew_time: 4.2f} | "
+                #       f"r_total: {rew: 5.3f}  ",
+                #       end="\r")
                 pass
                 
         # advance histories:
@@ -683,10 +755,18 @@ class Nav2D(MujocoEnv):
         return nobs, rew, term, False, info
 
 ENV_ID = "Nav2D-v0"
-
 if ENV_ID not in gym.envs.registry:
     register(
         id=ENV_ID,
         entry_point="nav2d:Nav2D",
         max_episode_steps=1_000,
+    )
+
+ENV_ID_DELTA = "Nav2D-v1"
+if ENV_ID_DELTA not in gym.envs.registry:
+    register(
+        id=ENV_ID_DELTA,
+        entry_point="nav2d:Nav2D",
+        max_episode_steps=1_000,
+        kwargs={"action_mode": "delta"},
     )
