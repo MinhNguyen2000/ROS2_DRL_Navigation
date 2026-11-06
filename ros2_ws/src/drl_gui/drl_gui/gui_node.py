@@ -191,10 +191,12 @@ class MainWindow(QWidget):
             self.policy_process = subprocess.Popen(["ros2", "run", "drl_policy", "policy_node",
                                                     "--ros-args", "-p", f"model_name:={model_name}"], 
                                                     start_new_session = True)
-            
+            time.sleep(1.0)
+
             # launch the goal_sequence_server:
             self.goal_sequence_server = subprocess.Popen(["ros2", "run", "drl_policy", "goal_sequence_server"],
                                                           start_new_session = True)
+            time.sleep(1.0)
 
             # launch the goal sequence client:
             self.goal_sequence_client = subprocess.Popen(["ros2", "run", "drl_policy", "goal_sequence_client", path_name, tolerance, "false"])
@@ -219,7 +221,7 @@ class MainWindow(QWidget):
         # kill executables depending on mode:
         if mode == "path":
             self.goal_sequence_client.wait()
-            os.killpg(os.getpgid(self.goal_sequence_server.pid), signal.SIGTERM)
+            for i in range(3): os.killpg(os.getpgid(self.goal_sequence_server.pid), signal.SIGTERM)
             try:
                 self.goal_sequence_server.wait(timeout = 1.0)
             except subprocess.TimeoutExpired:

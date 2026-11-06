@@ -13,15 +13,12 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         # include the model for DRL inference
-        *[
-            (
-                os.path.join('share', package_name, os.path.dirname(f)),
-                [f]
-            )
-            for f in glob('policy/**/*', recursive=True)
-            if os.path.isfile(f)
+        *[(os.path.join('share', package_name, os.path.dirname(f)), [f])
+            for f in glob('policy/**/*', recursive=True) if os.path.isfile(f)
         ],
-        ('share/' + package_name + '/paths', ['paths/paths.json'])
+        *[(os.path.join('share', package_name, os.path.dirname(f)), [f])
+            for f in glob('paths/*', recursive=True) if os.path.isfile(f)
+        ],
     ],
     install_requires=['setuptools'],
     zip_safe=True,

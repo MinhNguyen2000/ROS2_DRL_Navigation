@@ -4,10 +4,13 @@ import matplotlib.patches as patches
 import numpy as np
 
 CURRENT_DIR         = os.path.dirname(os.path.abspath(__file__))
-SAVED_PATHS_DIR     = os.path.join(CURRENT_DIR, '..', 'src', 'drl_policy', 'recorded_paths')
+SAVED_PATHS_DIR     = os.path.join(CURRENT_DIR, '..', 'scripts', 'recorded_paths')
 DEFAULT_PATHS_PATH   = os.path.join(CURRENT_DIR, '..', 'src', 'drl_policy', 'paths', 'paths.json')
 
 path_list = ['SAC_001_path_1', 'TD3_002_path_1']
+path_list = ['SAC_001_path_2', 'TD3_002_path_2']
+# path_list = ['SAC_001_path_3', 'TD3_002_path_3']
+# path_list = ['TD3_001_path_4', 'TD3_002_path_4']
 odom_init = {'x': -3.0, 'y': -3.0}
 
 def main():
@@ -28,7 +31,7 @@ def main():
 
         elapsed_time = data["elapsed_time"]
         total_distance = data["total_distance"]
-        
+
         line = ax.plot(x, y, '--', alpha=0.7, lw=2, label=f"{MODEL_NAME} | {elapsed_time: 6.2f}s | {total_distance: 6.2f}m")
 
         ARROW_EVERY_N = 250
