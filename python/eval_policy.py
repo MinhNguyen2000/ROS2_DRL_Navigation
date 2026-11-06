@@ -104,7 +104,7 @@ def main():
     st = np.array([r[2] for r in rec]); path = np.array([r[3] for r in rec]); l = np.array([r[4] for r in rec])
     spl = np.where(s, l / np.maximum(l, path), 0.0)
     out = {"ckpt": os.path.join(os.path.basename(args.ckpt_dir.rstrip("/")), args.tag), "mode": args.mode,
-           "config": bool(args.config), "obstacles": args.obstacles, "episodes": len(rec),
+           "config": bool(args.config), "obstacles": args.obstacles, "seed": args.seed, "episodes": len(rec),
            "success_pct": round(100 * s.mean(), 2), "collision_pct": round(100 * c.mean(), 2),
            "timeout_pct": round(100 * (1 - s.mean() - c.mean()), 2),
            "median_time_s": round(float(np.median(st[s] * dt)), 2) if s.any() else None,
