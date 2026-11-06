@@ -4,7 +4,7 @@
 #   1. selection: every A1 checkpoint from 800k to 1500k, 500 episodes, 10 obstacles, evaluation seed 11
 #   2. Best per A1 seed: highest success, then fewest collisions, then shortest median time; Final = 1500k
 #   3. report: A1 Final and Best, paper TD3_direct Final (run 1000) and Best (the deployed best checkpoints),
-#      500 episodes each at 10 and at 20 obstacles, evaluation seed 73
+#      500 episodes each at 10 and at 20 obstacles, evaluation seed 1073
 # Resumable: an evaluation already in the output file is skipped. Runs in a memory-capped user scope (10G).
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -54,16 +54,16 @@ echo "A1 Best checkpoints: $best_tags" | tee "$P14/eval_${PREFIX}_best.txt"
 for obst in 10 20; do
     for s in $SEEDS; do
         d=$P14/${PREFIX}_s$s
-        evaluate "$REP" "A1 final s$s o$obst" --ckpt-dir "$d" --tag 1500k --config "$d/config.json" --obstacles $obst --seed 73
+        evaluate "$REP" "A1 final s$s o$obst" --ckpt-dir "$d" --tag 1500k --config "$d/config.json" --obstacles $obst --seed 1073
         tag=$(echo "$best_tags" | sed -n "s/^$s://p")
-        evaluate "$REP" "A1 best s$s $tag o$obst" --ckpt-dir "$d" --tag "$tag" --config "$d/config.json" --obstacles $obst --seed 73
+        evaluate "$REP" "A1 best s$s $tag o$obst" --ckpt-dir "$d" --tag "$tag" --config "$d/config.json" --obstacles $obst --seed 1073
     done
     for id in 00396 00397 00398 00399 00400 00401 00402 00403 00404 00405; do
-        evaluate "$REP" "paper final $id 1000 o$obst" --ckpt-dir "$PAPER/result_$id" --tag 1000 --obstacles $obst --seed 73
+        evaluate "$REP" "paper final $id 1000 o$obst" --ckpt-dir "$PAPER/result_$id" --tag 1000 --obstacles $obst --seed 1073
     done
     for idtag in 00396:500 00399:900 00400:700 00401:900 00402:700 00403:900 00404:500; do
         id=${idtag%%:*}; tag=${idtag##*:}
-        evaluate "$REP" "paper best $id $tag o$obst" --ckpt-dir "$PAPER/result_$id" --tag $tag --obstacles $obst --seed 73
+        evaluate "$REP" "paper best $id $tag o$obst" --ckpt-dir "$PAPER/result_$id" --tag $tag --obstacles $obst --seed 1073
     done
 done
 echo "done: $REP"
