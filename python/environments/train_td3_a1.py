@@ -5,7 +5,7 @@
 Differences from gym_TD3.py (the paper's training script), each tied to a diagnosis in
 personal_hub notes/drl_method_improvement_advice_20261105.md:
   R1  control_dt 0.1 s (sim_dt 0.01 s), velocity scales 0.5 m/s and 1 rad/s, 600 steps per episode (60 s)
-  R2  reward normalisation off, rewards scaled by hand (goal +10, collision -15)
+  R2  reward normalisation off, rewards scaled by hand (goal +20, collision -12, progress 4 per metre)
   R3  progress and heading terms as potential differences with discount 1 (a signed progress reward)
   R4  continuous obstacle cost instead of the switch at d_safe
 Everything else (obstacles, arena, observation, TD3 network and most hyperparameters) is as in the paper.
@@ -29,8 +29,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ENV_KWARGS = dict(control_dt=0.1, sim_dt=0.01, linear_scale=0.5, angular_scale=1.0,
                   reward_mode="shaped", shaping_gamma=1.0)
 
-REWARD = dict(rew_goal_scale=10.0, rew_obst_scale=-15.0, rew_time=-0.01, rew_act_diff=-0.05,
-              rew_pot_dist=1.0, rew_pot_head=0.5, rew_safety_scale=0.05, safety_influence=1.0)
+# The first A1 reward had 1 per metre of progress against -15 for a collision, so a typical 5 m trip paid less than a
+# third of one collision and every run learned to avoid moving (a1_s101, a1b_s101, v3a, v3b: 77 to 88 percent timeouts).
+# The paper's reward had the opposite ratio (about 1000 of progress per trip against -250). Progress is now 4 per metre.
+REWARD = dict(rew_goal_scale=20.0, rew_obst_scale=-12.0, rew_time=-0.02, rew_act_diff=-0.05,
+              rew_pot_dist=4.0, rew_pot_head=2.0, rew_safety_scale=0.08, safety_influence=1.0)
 
 OBSTACLES = {"n_obstacles": 10}
 RANDOMIZATION = {"randomization_freq": 1}
@@ -56,14 +59,22 @@ def main():
     ap.add_argument("--learning-starts", type=int, default=20_000)
     ap.add_argument("--act-noise", type=float, default=0.1)
     ap.add_argument("--out", default=os.path.join(HERE, "results", "Nav2D_TD3_SB3_p14"))
+    ap.add_argument("--reward", action="append", default=[], metavar="KEY=VALUE",
+                    help="override one reward option, e.g. rew_obst_scale=-25 (repeatable); saved in config.json")
     args = ap.parse_args()
+    reward = dict(REWARD)
+    for item in args.reward:
+        key, value = item.split("=")
+        if key not in reward:
+            raise SystemExit(f"unknown reward option {key}; known: {sorted(reward)}")
+        reward[key] = float(value)
 
     run_dir = os.path.join(args.out, args.name)
     os.makedirs(run_dir, exist_ok=False)
     tb_dir = os.path.join(args.out + "_tensorboard")
 
     env = make_env(env_id="Nav2D-v0", n_proc=args.n_envs, seed=args.seed, max_episode_steps=MAX_EPISODE_STEPS,
-                   reward_scale_options=REWARD, randomization_options=RANDOMIZATION, obstacle_options=OBSTACLES,
+                   reward_scale_options=reward, randomization_options=RANDOMIZATION, obstacle_options=OBSTACLES,
                    normalize=True, norm_reward=False, extra_env_kwargs=ENV_KWARGS)
     n_actions = env.get_attr("action_space")[0].shape[0]
 
@@ -71,7 +82,7 @@ def main():
                  tau=3e-3, gamma=0.99, train_freq=1, gradient_steps=max(1, int(round(args.n_envs * args.utd))),
                  policy_delay=4, target_policy_noise=0.05, target_noise_clip=0.25, act_noise_std=args.act_noise,
                  net_arch=[512, 256])
-    config = {"name": args.name, "seed": args.seed, "args": vars(args), "env_kwargs": ENV_KWARGS, "reward": REWARD,
+    config = {"name": args.name, "seed": args.seed, "args": vars(args), "env_kwargs": ENV_KWARGS, "reward": reward,
               "obstacles": OBSTACLES, "max_episode_steps": MAX_EPISODE_STEPS, "hyperparameters": hyper,
               "code": git_state(), "started": datetime.now().isoformat(timespec="seconds")}
     with open(os.path.join(run_dir, "config.json"), "w") as f:
