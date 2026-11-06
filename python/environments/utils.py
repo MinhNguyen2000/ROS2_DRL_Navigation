@@ -44,6 +44,8 @@ def make_env(
     delta_bound_options: dict = default_delta_bound_options,
     normalize: bool=True,
     n_ray_groups: int = 18,
+    norm_reward: bool = True,
+    extra_env_kwargs: dict | None = None,
 ):
 
     print(f"Making {n_proc} subprocess vectorized environments!")
@@ -57,13 +59,14 @@ def make_env(
             "randomization_options": randomization_options,
             "obstacle_options":      obstacle_options,
             "delta_bound_options":   delta_bound_options,
-            "n_ray_groups" :         n_ray_groups
+            "n_ray_groups" :         n_ray_groups,
+            **(extra_env_kwargs or {}),
         }, 
         vec_env_cls=SubprocVecEnv,
         vec_env_kwargs=dict(start_method='forkserver')
     )
 
-    if normalize: env = VecNormalize(env, training=True, norm_obs=True, norm_reward=True)
+    if normalize: env = VecNormalize(env, training=True, norm_obs=True, norm_reward=norm_reward)
 
     return env
 

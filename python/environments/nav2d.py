@@ -36,7 +36,15 @@ class Nav2D(MujocoEnv):
                  height: int = 480,
                  camera_id: int | None = None,
                  camera_name: str | None = None,
-                 is_eval: bool = False
+                 is_eval: bool = False,
+
+                 # P14 options (defaults reproduce the paper's training environment exactly)
+                 control_dt: float | None = None,       # policy decision period in s; None = legacy (frame_skip x model timestep, 2 ms)
+                 sim_dt: float | None = None,           # MuJoCo timestep in s when control_dt is set; None = the json value
+                 linear_scale: float = 2.0,             # m/s for a normalized linear action of 1
+                 angular_scale: float = 3.0,            # rad/s for a normalized angular action of 1
+                 reward_mode: str = "legacy",           # "legacy" = switching reward of the paper, "shaped" = potential-based reward
+                 shaping_gamma: float = 0.99            # discount used in the potential-based shaping, must equal the TD3 gamma
                 ):
         ''' class constructor to initialize the environment (Mujoco model and data), the observation space, and renderer
         
@@ -138,6 +146,18 @@ class Nav2D(MujocoEnv):
         self.rew_obst_scale             = reward_scale_options.get("rew_obst_scale", -200)          if reward_scale_options else -200
         self.rew_time                   = reward_scale_options.get("rew_time", -0.5)                if reward_scale_options else -0.5
 
+        # potential-based reward (reward_mode="shaped"); weights come from reward_scale_options, the goal, collision,
+        # time and action-difference terms reuse rew_goal_scale, rew_obst_scale, rew_time and rew_act_diff above
+        if reward_mode not in ("legacy", "shaped"):
+            raise ValueError(f"Unknown reward_mode: {reward_mode!r}, expected 'legacy' or 'shaped'")
+        self.reward_mode        = reward_mode
+        self.shaping_gamma      = shaping_gamma
+        _ro = reward_scale_options or {}
+        self.rew_pot_dist       = _ro.get("rew_pot_dist", 1.0)          # potential per metre of goal distance
+        self.rew_pot_head       = _ro.get("rew_pot_head", 0.5)          # potential for |bearing| = pi
+        self.rew_safety_scale   = _ro.get("rew_safety_scale", 0.05)     # weight of the continuous obstacle cost
+        self.safety_influence   = _ro.get("safety_influence", 1.0)      # obstacle influence radius in m
+
         # intialize the scaled reward components
         self.rew_head_scaled = 0
         self.rew_head_approach_scaled = 0
@@ -175,6 +195,22 @@ class Nav2D(MujocoEnv):
                      n_rays = self.n_rays, 
                      obs_pos = self._obstacle_loc)
         self.model = env.model
+        self.control_dt = control_dt
+        self.linear_scale = linear_scale
+        self.angular_scale = angular_scale
+        if control_dt is not None:
+            # decide every control_dt and hold the command over n_sub MuJoCo steps of sim_dt
+            sim_dt = sim_dt if sim_dt is not None else float(self.model.opt.timestep)
+            n_sub = int(round(control_dt / sim_dt))
+            if n_sub < 1 or abs(n_sub * sim_dt - control_dt) > 1e-9:
+                raise ValueError(f"control_dt={control_dt} must be a multiple of sim_dt={sim_dt}")
+            self.model.opt.timestep = sim_dt
+            self.frame_skip = n_sub
+            # the agent is velocity-commanded (qvel is written every step), so joint damping only bleeds off part of
+            # the command (about 5 % of the yaw rate at a 10 ms step); remove it for the agent's own joints
+            agent_body = self.model.body("agent")
+            self.model.dof_damping[agent_body.dofadr[0]:agent_body.dofadr[0] + agent_body.dofnum[0]] = 0.0
+            self.metadata = {**type(self).metadata, "render_fps": int(round(1.0 / control_dt))}
         self.model.vis.global_.offwidth = width
         self.model.vis.global_.offheight = height
         self.data = mj.MjData(self.model)
@@ -290,9 +326,7 @@ class Nav2D(MujocoEnv):
         self.action_low = np.array([0.0, -1.0], dtype = np.float32)
         self.action_high = np.array([1.0, 1.0], dtype = np.float32)
 
-        self.linear_scale = 2
-        self.angular_scale = 3
-
+        # linear_scale and angular_scale are set in __init__ (defaults 2 m/s and 3 rad/s)
         if self.action_mode == "direct":    # policy outputs direct velocities
             self.action_space = gym.spaces.Box(low = self.action_low, high = self.action_high, dtype = np.float32)            
         elif self.action_mode == "delta":   # policy outputs change in velocities
@@ -488,6 +522,9 @@ class Nav2D(MujocoEnv):
         self.prev_abs_diff = abs(np.arctan2(s_bearing, c_bearing, dtype=np.float32))
         self.abs_diff_init = self.prev_abs_diff
 
+        # potential of the initial state (reward_mode="shaped")
+        self.phi_last = self._potential(self.d_goal_last, self.prev_abs_diff)
+
         # get the initial min_dist:
         lidar_obs = ob[self.obs_lidar_0_idx:]
         min_dist = min(lidar_obs)
@@ -547,6 +584,43 @@ class Nav2D(MujocoEnv):
         
         return action
 
+    def _advance_held_command(self, action):
+        ''' advance one policy decision (control_dt) with the velocity command held constant.
+        The world-frame velocity is recomputed from the current heading at every MuJoCo step, so the robot moves
+        along an arc while it turns, and the joint damping cannot decay the command over the longer interval '''
+        v = float(action[0]) * self.linear_scale
+        w = float(action[1]) * self.angular_scale
+        for _ in range(self.frame_skip):
+            theta = self.data.qpos[2]
+            self.data.qvel[0] = np.cos(theta) * v
+            self.data.qvel[1] = np.sin(theta) * v
+            self.data.qvel[2] = w
+            mj.mj_step(self.model, self.data)
+
+    def _potential(self, d_goal, abs_bearing):
+        ''' potential of the shaped reward: -k_d * distance to the goal - k_h * |bearing| / pi '''
+        return -self.rew_pot_dist * float(d_goal) - self.rew_pot_head * float(abs_bearing) / np.pi
+
+    def _reward_shaped(self, d_goal, abs_diff, min_dist, action, distance_cond, obstacle_cond):
+        ''' potential-based reward: F = gamma * phi(s') - phi(s) plus a time cost, an action-change cost, a continuous
+        obstacle cost (APF repulsive potential used as a cost) and the sparse goal and collision rewards.
+        The potential of a terminal state is its actual value, not zero, so a collision does not earn a shaping bonus '''
+        phi = self._potential(d_goal, abs_diff)
+        rew = self.shaping_gamma * phi - self.phi_last
+        self.phi_last = phi
+
+        rew += self.rew_time * (2.0 if abs(action[0]) <= 0.05 else 1.0)
+        rew += self.rew_act_diff * float(np.sum((action - self.action_last) ** 2))
+        if min_dist < self.safety_influence:
+            x = max(float(min_dist), self.obstacle_threshold)
+            rew -= self.rew_safety_scale * (1.0 / x - 1.0 / self.safety_influence)
+
+        if distance_cond:
+            rew += self.rew_goal_scale
+        elif obstacle_cond:
+            rew += self.rew_obst_scale
+        return rew
+
     def step(self, action):
         ''' method to execute one simulation step given the velocity command to the agent
 
@@ -578,10 +652,13 @@ class Nav2D(MujocoEnv):
         action_rot[0:2] *= self.linear_scale
         action_rot[2]   *= self.angular_scale
 
-        self.data.qvel[0:3] = action_rot
+        if self.control_dt is None:
+            self.data.qvel[0:3] = action_rot
 
-        # step the mujoco model:
-        mj.mj_step(self.model, self.data, nstep = self.frame_skip)
+            # step the mujoco model:
+            mj.mj_step(self.model, self.data, nstep = self.frame_skip)
+        else:
+            self._advance_held_command(action)
 
         # 2. collect the new observation (LiDAR simulation, location of agent/goal using the custom _get_obs())
         nobs = self._get_obs()
@@ -626,8 +703,11 @@ class Nav2D(MujocoEnv):
             self.collision = bool(obstacle_cond)
             
         # 4. reward:
+        # potential-based reward (P14):
+        if self.reward_mode == "shaped":
+            rew = self._reward_shaped(d_goal, abs_diff, min_dist, action, distance_cond, obstacle_cond)
         # sparse rewards:
-        if distance_cond:
+        elif distance_cond:
             rew = self.rew_goal_scale
         elif obstacle_cond:
             rew = self.rew_obst_scale
