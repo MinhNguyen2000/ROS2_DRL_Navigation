@@ -2,7 +2,10 @@
 empty arena (no obstacles), goal on a grid of bearings 0 to 90 deg and distances 1, 2, 4, 6, 8 m, 600 steps (60 s).
 Used in notes/a1_seed102_stall_20261108.md to check whether a seed stalls at the start for the goal alone (P14).
 
-    .venv/bin/python python/probe_stall.py <out.json>
+    .venv/bin/python python/probe_stall.py <out.json> [run folder names, default a1_h_s101 a1_h_s102 a1_h_s103]
+
+Delta runs (config args action_mode delta) are probed in Nav2D-v1 with their own delta bound; the velocity command
+starts from 0 as on the robot.
 
 Goals farther than the arena are outside it, so results at 6 and 8 m end in the arena border and are not a test of
 reaching the goal; the first action at rest (row field "first") and a path under 0.3 m (a true stall) are the readout.
@@ -16,12 +19,13 @@ from stable_baselines3.common.vec_env import VecNormalize, DummyVecEnv
 import mujoco as mj
 RES = os.path.join(ENV, 'results/Nav2D_TD3_SB3_p14')
 out = {}
-for seed in (101, 102, 103):
-    d = f'{RES}/a1_h_s{seed}'; cfg = json.load(open(f'{d}/config.json'))
+for run in sys.argv[2:] or ['a1_h_s101', 'a1_h_s102', 'a1_h_s103']:
+    d = f'{RES}/{run}'; cfg = json.load(open(f'{d}/config.json'))
+    mode, b = cfg['args'].get('action_mode', 'direct'), cfg['args'].get('delta_bound', 0.05)
     kw = {"max_episode_steps": cfg["max_episode_steps"], "is_eval": True, "reward_scale_options": cfg["reward"],
           "randomization_options": {"randomization_freq": 1}, "obstacle_options": {"n_obstacles": 0}, "n_ray_groups": 18,
-          "delta_bound_options": {"delta_linear": 0.05, "delta_angular": 0.05}, "info_pose": True, **cfg["env_kwargs"]}
-    venv = DummyVecEnv([lambda: gym.make('Nav2D-v0', **kw)])
+          "delta_bound_options": {"delta_linear": b, "delta_angular": b}, "info_pose": True, **cfg["env_kwargs"]}
+    venv = DummyVecEnv([lambda: gym.make('Nav2D-v0' if mode == 'direct' else 'Nav2D-v1', **kw)])
     venv = VecNormalize.load(f'{d}/norm_stats_1500k.pkl', venv); venv.training = False; venv.norm_reward = False
     model = TD3.load(f'{d}/run_1500k', env=venv)
     e = venv.venv.envs[0].unwrapped
@@ -32,7 +36,7 @@ for seed in (101, 102, 103):
             venv.reset()
             gx, gy = D*np.cos(np.radians(bear)), D*np.sin(np.radians(bear))
             q = e.data.qpos; q[0:2] = -np.array(e._agent_loc); q[2] = 0.0; q[3:5] = np.array([gx, gy]) - np.array(e._task_loc)
-            e.data.qvel[:] = 0; e.action_last[:] = 0; mj.mj_forward(e.model, e.data)
+            e.data.qvel[:] = 0; e.action_last[:] = 0; e.cmd_applied = np.zeros(2); mj.mj_forward(e.model, e.data)
             obs = venv.normalize_obs(e._get_obs().copy()[None]); 
             first = None; path = 0.0; prev = np.array([0., 0.]); done_info = None
             for t in range(600):
@@ -43,6 +47,6 @@ for seed in (101, 102, 103):
                 if dn[0]:
                     done_info = ('success' if info[0].get('is_success') else 'collision' if info[0].get('obstacle_cond') else 'timeout'); break
             rows.append(dict(bear=bear, D=D, first=first, result=done_info or 'timeout', steps=t+1, path=round(path, 2)))
-    out[seed] = rows
-    print(seed, {r['result'] for r in rows}, 'timeouts:', sum(r['result'] == 'timeout' for r in rows), 'of', len(rows), flush=True)
+    out[run] = rows
+    print(run, {r['result'] for r in rows}, 'timeouts:', sum(r['result'] == 'timeout' for r in rows), 'of', len(rows), flush=True)
 json.dump(out, open(sys.argv[1], 'w'))

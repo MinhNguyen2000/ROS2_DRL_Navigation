@@ -54,6 +54,7 @@ def place(env, x=0.0, y=0.0, yaw=0.0, goal=(3.0, 0.0)):
     qpos[3:5] = np.array(goal) - env._task_loc
     env.set_state(qpos, qvel)
     env.action_last = np.zeros(2, dtype=np.float32)
+    env.cmd_applied = env.action_last
     ob = env._get_obs()
     # refresh the per-episode histories that reset_model() computed for the random start
     env.d_goal_last = ob[env.obs_dgoal_idx]
@@ -130,6 +131,27 @@ class HeldCommandPhysics(unittest.TestCase):
         x, y = env.data.xpos[env.agent_id][:2]
         self.assertAlmostEqual(float(x), 0.0, delta=0.01)
         self.assertAlmostEqual(float(y), 0.5, delta=0.01)
+
+    def test_delta_ramp(self):
+        """delta mode at 0.1 s: the command moves by the bound per decision, clips at the limits, and with
+        obs_current_command the observation's previous action is the command just applied (as in policy_node)"""
+        b = 0.1
+        env = place(make(action_mode="delta", delta_bound_options={"delta_linear": b, "delta_angular": b},
+                         obs_current_command=True, **self.KW))
+        np.testing.assert_allclose(env.action_space.high, [b, b])
+        for k in range(1, 16):
+            ob, *_ = env.step(np.array([b, -b], dtype=np.float32))
+            expected = [min(k * b, 1.0), max(-k * b, -1.0)]
+            np.testing.assert_allclose(env.action_last, expected, atol=1e-6)
+            np.testing.assert_allclose(ob[[env.obs_v_lin_idx, env.obs_v_ang_idx]], expected, atol=1e-6)
+
+    def test_default_keeps_one_decision_lag(self):
+        """without obs_current_command the observation shows the command of the decision before (the paper's env)"""
+        env = place(make(**self.KW))
+        ob, *_ = env.step(np.array([0.7, -0.3], dtype=np.float32))
+        np.testing.assert_allclose(ob[[env.obs_v_lin_idx, env.obs_v_ang_idx]], [0.0, 0.0], atol=1e-6)
+        ob, *_ = env.step(np.array([0.2, 0.4], dtype=np.float32))
+        np.testing.assert_allclose(ob[[env.obs_v_lin_idx, env.obs_v_ang_idx]], [0.7, -0.3], atol=1e-6)
 
 
 def shaped_env(gamma=0.99, **ro):

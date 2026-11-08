@@ -1,4 +1,4 @@
-"""P14 phase A1: TD3 (direct action) trained at a 10 Hz decision rate with a potential-based reward.
+"""P14 phase A1: TD3 (direct action, or delta with --action-mode delta) trained at a 10 Hz decision rate with a potential-based reward.
 
     cd python/environments && ../../.venv/bin/python train_td3_a1.py --name a1_s1 --seed 101
 
@@ -20,15 +20,17 @@ from stable_baselines3 import TD3
 from stable_baselines3.common.noise import NormalActionNoise
 from stable_baselines3.common.vec_env import VecNormalize
 
-import nav2d  # noqa: F401  (registers Nav2D-v0)
+import nav2d  # noqa: F401  (registers Nav2D-v0 and Nav2D-v1)
 from utils import make_env
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # shaping_gamma 1.0: with 0.99 the first A1 run (a1_s101, 2026-11-06) learned to stand still, because the potential
 # shaping then pays (1 - 0.99) * k_d * d_goal per step for doing nothing (+0.05 per step at 5 m), more than the time cost
+# obs_current_command: the observation carries the command just applied, as policy_node feeds it (A1 a1_h runs had the
+# paper's one-decision lag; with delta actions the lag hides the command the policy adds its output to)
 ENV_KWARGS = dict(control_dt=0.1, sim_dt=0.01, linear_scale=0.5, angular_scale=1.0,
-                  reward_mode="shaped", shaping_gamma=1.0)
+                  reward_mode="shaped", shaping_gamma=1.0, obs_current_command=True)
 
 # The first A1 reward had 1 per metre of progress against -15 for a collision, so a typical 5 m trip paid less than a
 # third of one collision and every run learned to avoid moving (a1_s101, a1b_s101, v3a, v3b: 77 to 88 percent timeouts).
@@ -64,7 +66,12 @@ def main():
                     help="continue the run folder from its last complete checkpoint (or start it if it has none)")
     ap.add_argument("--reward", action="append", default=[], metavar="KEY=VALUE",
                     help="override one reward option, e.g. rew_obst_scale=-25 (repeatable); saved in config.json")
+    ap.add_argument("--action-mode", choices=["direct", "delta"], default="direct")
+    ap.add_argument("--delta-bound", type=float, default=0.05,
+                    help="delta mode: largest change of the normalized linear and angular command per decision")
     args = ap.parse_args()
+    env_id = "Nav2D-v0" if args.action_mode == "direct" else "Nav2D-v1"
+    delta_opts = {"delta_linear": args.delta_bound, "delta_angular": args.delta_bound}
     reward = dict(REWARD)
     for item in args.reward:
         key, value = item.split("=")
@@ -107,7 +114,7 @@ def main():
         tag = progress["last_tag"]
         # new environment seed per resume, so the resumed part does not replay the episodes of the first part
         env_seed = args.seed + 1000 * (len(progress["resumes"]) + 1)
-        env = make_env(env_id="Nav2D-v0", n_proc=args.n_envs, seed=env_seed, max_episode_steps=MAX_EPISODE_STEPS,
+        env = make_env(env_id=env_id, delta_bound_options=delta_opts, n_proc=args.n_envs, seed=env_seed, max_episode_steps=MAX_EPISODE_STEPS,
                        reward_scale_options=reward, randomization_options=RANDOMIZATION, obstacle_options=OBSTACLES,
                        normalize=False, extra_env_kwargs=ENV_KWARGS)
         env = VecNormalize.load(os.path.join(run_dir, f"norm_stats_{tag}.pkl"), env)
@@ -130,7 +137,7 @@ def main():
         with open(os.path.join(run_dir, "config.json"), "w") as f:
             json.dump(config, f, indent=2)
         progress = {"steps": 0, "last_tag": None, "resumes": []}
-        env = make_env(env_id="Nav2D-v0", n_proc=args.n_envs, seed=args.seed, max_episode_steps=MAX_EPISODE_STEPS,
+        env = make_env(env_id=env_id, delta_bound_options=delta_opts, n_proc=args.n_envs, seed=args.seed, max_episode_steps=MAX_EPISODE_STEPS,
                        reward_scale_options=reward, randomization_options=RANDOMIZATION, obstacle_options=OBSTACLES,
                        normalize=True, norm_reward=False, extra_env_kwargs=ENV_KWARGS)
         n_actions = env.get_attr("action_space")[0].shape[0]

@@ -45,7 +45,8 @@ class Nav2D(MujocoEnv):
                  angular_scale: float = 3.0,            # rad/s for a normalized angular action of 1
                  reward_mode: str = "legacy",           # "legacy" = switching reward of the paper, "shaped" = potential-based reward
                  shaping_gamma: float = 0.99,           # discount in F = g*phi(s') - phi(s). 1.0 = signed progress reward; below 1 a robot standing still at distance d earns (1-g)*k*d per step
-                 info_pose: bool = False                # put the agent's xy position in info["agent_xy"] at every step (evaluation only)
+                 info_pose: bool = False,               # put the agent's xy position in info["agent_xy"] at every step (evaluation only)
+                 obs_current_command: bool = False      # True: the observation's previous action is the command just applied (as policy_node feeds it); False = the paper's one-decision lag
                 ):
         ''' class constructor to initialize the environment (Mujoco model and data), the observation space, and renderer
         
@@ -198,6 +199,8 @@ class Nav2D(MujocoEnv):
         self.model = env.model
         self.control_dt = control_dt
         self.info_pose = info_pose
+        self.obs_current_command = obs_current_command
+        self.cmd_applied = np.zeros(2, dtype=np.float32)
         self.linear_scale = linear_scale
         self.angular_scale = angular_scale
         if control_dt is not None:
@@ -381,8 +384,9 @@ class Nav2D(MujocoEnv):
         # v_ang = vz / self.angular_scale
 
         # previous velocities - linear and angular (robot-frame)
-        v_lin = self.action_last[0]
-        v_ang = self.action_last[1]
+        cmd = self.cmd_applied if self.obs_current_command else self.action_last
+        v_lin = cmd[0]
+        v_ang = cmd[1]
     
         lidar = self.data.sensordata[:-1]
         for i in range(self.n_ray_groups):
@@ -510,6 +514,7 @@ class Nav2D(MujocoEnv):
 
         # TODO - implemented to penalize large changes in control actions. Remove if not effective
         self.action_last = qvel_array[0:2]
+        self.cmd_applied = self.action_last
 
         self.set_state(qpos_array, qvel_array)
         ob = self._get_obs()
@@ -638,6 +643,7 @@ class Nav2D(MujocoEnv):
         '''
         # 1. move the simulation forward with the TRANSFORMED action (w.r.t. original frame)
         action = self._resolve_velocity(action)      # resolve action depending on the action_mode
+        self.cmd_applied = action
         action_pre = np.array([action[0], 0, action[1]], dtype = np.float32)
         action_rot = np.copy(action_pre)
 
