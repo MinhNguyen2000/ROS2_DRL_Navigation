@@ -12,6 +12,7 @@ reaching the goal; the first action at rest (row field "first") and a path under
 """
 import json, os, sys, numpy as np
 ENV = '/home/controlslab/ROS2_DRL_Navigation/python/environments'
+OUT = os.path.abspath(sys.argv[1])    # before chdir, so a relative output path is relative to the caller
 sys.path.insert(0, ENV); os.chdir(ENV)
 import gymnasium as gym, nav2d  # noqa
 from stable_baselines3 import TD3
@@ -49,4 +50,4 @@ for run in sys.argv[2:] or ['a1_h_s101', 'a1_h_s102', 'a1_h_s103']:
             rows.append(dict(bear=bear, D=D, first=first, result=done_info or 'timeout', steps=t+1, path=round(path, 2)))
     out[run] = rows
     print(run, {r['result'] for r in rows}, 'timeouts:', sum(r['result'] == 'timeout' for r in rows), 'of', len(rows), flush=True)
-json.dump(out, open(sys.argv[1], 'w'))
+json.dump(out, open(OUT, 'w'))
