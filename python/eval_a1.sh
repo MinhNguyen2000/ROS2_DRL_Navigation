@@ -17,6 +17,11 @@ P14=$REPO/python/environments/results/Nav2D_TD3_SB3_p14
 PAPER=$REPO/python/environments/results/Nav2D_TD3_SB3_results
 PREFIX=${PREFIX:-a1_h}
 SEEDS=${SEEDS:-"101 102 103"}
+LABEL=${LABEL:-A1}    # label of the P14 runs in the output files
+# paper policies in the report: mode, Final ids (run 1000) and Best id:tag pairs; set to "" to skip them
+PAPER_MODE=${PAPER_MODE:-direct}
+PAPER_FINAL=${PAPER_FINAL-"00396 00397 00398 00399 00400 00401 00402 00403 00404 00405"}
+PAPER_BEST=${PAPER_BEST-"00396:500 00399:900 00400:700 00401:900 00402:700 00403:900 00404:500"}
 SEL=$P14/eval_${PREFIX}_selection.jsonl
 REP=$P14/eval_${PREFIX}_report.jsonl
 ENVS=10
@@ -48,22 +53,22 @@ for s in sys.argv[3].split():
     print(f"{s}:{best['ckpt'].split('/')[1]}")
 PYEOF
 )
-echo "A1 Best checkpoints: $best_tags" | tee "$P14/eval_${PREFIX}_best.txt"
+echo "$LABEL Best checkpoints: $best_tags" | tee "$P14/eval_${PREFIX}_best.txt"
 
 # 3. report
 for obst in 10 20; do
     for s in $SEEDS; do
         d=$P14/${PREFIX}_s$s
-        evaluate "$REP" "A1 final s$s o$obst" --ckpt-dir "$d" --tag 1500k --config "$d/config.json" --obstacles $obst --seed 1073
+        evaluate "$REP" "$LABEL final s$s o$obst" --ckpt-dir "$d" --tag 1500k --config "$d/config.json" --obstacles $obst --seed 1073
         tag=$(echo "$best_tags" | sed -n "s/^$s://p")
-        evaluate "$REP" "A1 best s$s $tag o$obst" --ckpt-dir "$d" --tag "$tag" --config "$d/config.json" --obstacles $obst --seed 1073
+        evaluate "$REP" "$LABEL best s$s $tag o$obst" --ckpt-dir "$d" --tag "$tag" --config "$d/config.json" --obstacles $obst --seed 1073
     done
-    for id in 00396 00397 00398 00399 00400 00401 00402 00403 00404 00405; do
-        evaluate "$REP" "paper final $id 1000 o$obst" --ckpt-dir "$PAPER/result_$id" --tag 1000 --obstacles $obst --seed 1073
+    for id in $PAPER_FINAL; do
+        evaluate "$REP" "paper final $id 1000 o$obst" --ckpt-dir "$PAPER/result_$id" --tag 1000 --mode $PAPER_MODE --obstacles $obst --seed 1073
     done
-    for idtag in 00396:500 00399:900 00400:700 00401:900 00402:700 00403:900 00404:500; do
+    for idtag in $PAPER_BEST; do
         id=${idtag%%:*}; tag=${idtag##*:}
-        evaluate "$REP" "paper best $id $tag o$obst" --ckpt-dir "$PAPER/result_$id" --tag $tag --obstacles $obst --seed 1073
+        evaluate "$REP" "paper best $id $tag o$obst" --ckpt-dir "$PAPER/result_$id" --tag $tag --mode $PAPER_MODE --obstacles $obst --seed 1073
     done
 done
 echo "done: $REP"
