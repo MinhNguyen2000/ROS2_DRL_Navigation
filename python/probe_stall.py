@@ -25,7 +25,8 @@ for run in sys.argv[2:] or ['a1_h_s101', 'a1_h_s102', 'a1_h_s103']:
     mode, b = cfg['args'].get('action_mode', 'direct'), cfg['args'].get('delta_bound', 0.05)
     kw = {"max_episode_steps": cfg["max_episode_steps"], "is_eval": True, "reward_scale_options": cfg["reward"],
           "randomization_options": {"randomization_freq": 1}, "obstacle_options": {"n_obstacles": 0}, "n_ray_groups": 18,
-          "delta_bound_options": {"delta_linear": b, "delta_angular": b}, "info_pose": True, **cfg["env_kwargs"]}
+          "delta_bound_options": {"delta_linear": b, "delta_angular": b, "delta_down": cfg['args'].get('delta_down', 0.0)},
+          "info_pose": True, **cfg["env_kwargs"]}
     venv = DummyVecEnv([lambda: gym.make('Nav2D-v0' if mode == 'direct' else 'Nav2D-v1', **kw)])
     venv = VecNormalize.load(f'{d}/norm_stats_1500k.pkl', venv); venv.training = False; venv.norm_reward = False
     model = TD3.load(f'{d}/run_1500k', env=venv)

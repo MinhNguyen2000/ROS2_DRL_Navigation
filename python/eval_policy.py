@@ -50,16 +50,18 @@ def main():
         # A1 runs record their action mode and delta bound; older configs (direct only) fall back to the flags
         args.mode = cfg["args"].get("action_mode", args.mode)
         bound = cfg["args"].get("delta_bound", 0.05)
+        down = cfg["args"].get("delta_down", 0.0)       # > 0: asymmetric bound
     else:
         reward, max_steps, extra = LEGACY_REWARD, 2500, {}
-        bound = 0.05    # the paper's delta policies
+        bound, down = 0.05, 0.0    # the paper's delta policies
     env_id = "Nav2D-v0" if args.mode == "direct" else "Nav2D-v1"
 
     env = make_vec_env(env_id=env_id, n_envs=args.envs, seed=args.seed,
                        env_kwargs={"max_episode_steps": max_steps, "is_eval": True, "reward_scale_options": reward,
                                    "randomization_options": {"randomization_freq": 1},
                                    "obstacle_options": {"n_obstacles": args.obstacles}, "n_ray_groups": 18,
-                                   "delta_bound_options": {"delta_linear": bound, "delta_angular": bound},
+                                   "delta_bound_options": {"delta_linear": bound, "delta_angular": bound,
+                                                           "delta_down": down},
                                    "info_pose": True, **extra},
                        vec_env_cls=SubprocVecEnv, vec_env_kwargs=dict(start_method="forkserver"))
     env.seed(args.seed)

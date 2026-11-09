@@ -69,9 +69,11 @@ def main():
     ap.add_argument("--action-mode", choices=["direct", "delta"], default="direct")
     ap.add_argument("--delta-bound", type=float, default=0.05,
                     help="delta mode: largest change of the normalized linear and angular command per decision")
+    ap.add_argument("--delta-down", type=float, default=0.0,
+                    help="delta mode, > 0: asymmetric bound, --delta-bound when speeding up and this when slowing down")
     args = ap.parse_args()
     env_id = "Nav2D-v0" if args.action_mode == "direct" else "Nav2D-v1"
-    delta_opts = {"delta_linear": args.delta_bound, "delta_angular": args.delta_bound}
+    delta_opts = {"delta_linear": args.delta_bound, "delta_angular": args.delta_bound, "delta_down": args.delta_down}
     reward = dict(REWARD)
     for item in args.reward:
         key, value = item.split("=")

@@ -13,6 +13,17 @@ from gymnasium.envs.registration import registry, register
 import os, json
 from model_creation import MakeEnv
 
+
+def asym_delta(last, frac, up, down):
+    '''Asymmetric delta step (P14): each command component moves by frac * up when it moves away from zero (same sign
+    as the command, or from zero) and by frac * down when it moves toward zero, stopping at zero instead of crossing it.
+    Mirrored in X3_ROS2_ws policy_node.py; keep the two identical.'''
+    last, frac = np.asarray(last, np.float64), np.asarray(frac, np.float64)
+    away = (frac * last > 0) | (last == 0)
+    new = last + frac * np.where(away, up, down)
+    return np.where(~away & (new * last < 0), 0.0, new)
+
+
 class Nav2D(MujocoEnv):
     metadata = {"render_modes": ["human", "rgb_array"], "render_fps": 500}
 
@@ -62,7 +73,9 @@ class Nav2D(MujocoEnv):
             action_mode:            selecting whether the policy directly generates output actions (set to 'direct') or 
                                     action residual (set to 'delta)
             delta_bound_options:    dict containing "delta_linear" and "delta_angular" limits for changes to linear and angular vel between
-                                    two time steps
+                                    two time steps; with "delta_down" > 0 as well, the bound is asymmetric: the action is a
+                                    fraction in [-1, 1] of the allowed change, "delta_linear"/"delta_angular" when the command
+                                    moves away from zero, "delta_down" when it moves toward zero (stopping at zero)
 
             visual_options:         arguments to pass to the MuJoCo renderer to enable/disable visual elements (actuator axes, LiDAR rays)
             frame_skip:             number of frames skipped in the gymnasium MuJoCo renderer
@@ -226,6 +239,7 @@ class Nav2D(MujocoEnv):
         # TODO - need to tune depending on the control frequency (higher frequency requires lower delta for smoother control)
         self.delta_act_linear   = delta_bound_options.get("delta_linear",   0.01) if delta_bound_options else 0.01
         self.delta_act_angular  = delta_bound_options.get("delta_angular",  0.01) if delta_bound_options else 0.01
+        self.delta_down         = delta_bound_options.get("delta_down",     0.0)  if delta_bound_options else 0.0
         self._set_action_space()
 
         self.init_qpos = self.data.qpos.ravel().copy()
@@ -334,6 +348,8 @@ class Nav2D(MujocoEnv):
         # linear_scale and angular_scale are set in __init__ (defaults 2 m/s and 3 rad/s)
         if self.action_mode == "direct":    # policy outputs direct velocities
             self.action_space = gym.spaces.Box(low = self.action_low, high = self.action_high, dtype = np.float32)            
+        elif self.action_mode == "delta" and self.delta_down > 0:   # asymmetric: fraction of the allowed change
+            self.action_space = gym.spaces.Box(low = -np.ones(2, np.float32), high = np.ones(2, np.float32), dtype = np.float32)
         elif self.action_mode == "delta":   # policy outputs change in velocities
             # Bounds on the action change
             self.delta_act_low  = np.array([-self.delta_act_linear, -self.delta_act_angular], dtype = np.float32)
@@ -584,6 +600,10 @@ class Nav2D(MujocoEnv):
         '''
         if self.action_mode == 'direct':
             action = np.clip(np.array(action, dtype=np.float32), self.action_low, self.action_high)
+        elif self.action_mode == 'delta' and self.delta_down > 0:
+            up = np.array([self.delta_act_linear, self.delta_act_angular], dtype=np.float32)
+            action = asym_delta(self.action_last, np.clip(action, -1.0, 1.0), up, self.delta_down)
+            action = np.clip(action, self.action_low, self.action_high).astype(np.float32)
         elif self.action_mode == 'delta':
             action = np.clip(self.action_last + action, self.action_low, self.action_high)
         else:

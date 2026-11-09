@@ -145,6 +145,22 @@ class HeldCommandPhysics(unittest.TestCase):
             np.testing.assert_allclose(env.action_last, expected, atol=1e-6)
             np.testing.assert_allclose(ob[[env.obs_v_lin_idx, env.obs_v_ang_idx]], expected, atol=1e-6)
 
+    def test_delta_asymmetric(self):
+        """asymmetric delta (delta_down > 0): the action is a fraction in [-1, 1]; the command speeds up by at most
+        0.1 and slows down by at most 0.2 per decision, and a turn reversal stops at zero for one decision"""
+        env = place(make(action_mode="delta", obs_current_command=True,
+                         delta_bound_options={"delta_linear": 0.1, "delta_angular": 0.1, "delta_down": 0.2}, **self.KW))
+        np.testing.assert_allclose([env.action_space.low, env.action_space.high], [[-1, -1], [1, 1]])
+        steps = [([1, 1], [0.1, 0.1]), ([1, 1], [0.2, 0.2]), ([0.5, 1], [0.25, 0.3]),   # speed up at 0.1 x fraction
+                 ([-1, -1], [0.05, 0.1]),           # slow down by 0.2, linear held at 0 by its lower limit
+                 ([-1, -1], [0.0, 0.0]),            # turn rate 0.1 - 0.2 would cross zero: stops at 0
+                 ([-1, -1], [0.0, -0.1]),           # from zero: speeds up the other way at 0.1
+                 ([-0.5, 1], [0.0, 0.0])]           # toward zero at 0.2 x 1 from -0.1: stops at 0
+        for action, expected in steps:
+            ob, *_ = env.step(np.array(action, dtype=np.float32))
+            np.testing.assert_allclose(env.action_last, expected, atol=1e-6)
+            np.testing.assert_allclose(ob[[env.obs_v_lin_idx, env.obs_v_ang_idx]], expected, atol=1e-6)
+
     def test_default_keeps_one_decision_lag(self):
         """without obs_current_command the observation shows the command of the decision before (the paper's env)"""
         env = place(make(**self.KW))
