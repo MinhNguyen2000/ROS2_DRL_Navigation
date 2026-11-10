@@ -1,12 +1,17 @@
 """P6 stage 1: Optuna TPE search over the six APF gains in MuJoCo (protocol: personal_hub
-projects/springer_autonomous_robots_2026/notes/apf_tuning_protocol_20261110.md).
+projects/springer_autonomous_robots_2026/notes/apf_tuning_protocol_20261110.md, amended by
+notes/apf_tuning_protocol_v2_20261110.md, which adds the time cap).
 
 Usage, from the repo root with the repo .venv (resumable: rerunning continues the study up to --trials):
-    .venv/bin/python python/tune_apf.py [--trials 100] [--storage python/environments/results/apf_tuning/p6_apf_study.db]
+    .venv/bin/python python/tune_apf.py [--trials 100] [--storage python/environments/results/apf_tuning/p6_apf_study_v2.db]
 
 Every trial is scored by eval_apf.evaluate() on the same 100 episodes (10 and 20 obstacles, map seeds 11 to 15,
 10 episodes each) with 0.02 m LiDAR noise; trial 0 is the default gain set. At the end the script writes the trial
 table (CSV) and the 5 best distinct gain sets (JSON) next to the study database.
+
+Time cap (v2): before the first trial the default gains are evaluated once on the tuning set as the time reference.
+A trial whose median per-episode time ratio to the defaults (episodes both reach) exceeds --time-cap is infeasible,
+like a collision rate above 1 %. The first study (p6_apf_mujoco, c0444bc) ran without the cap.
 """
 import argparse, csv, json, multiprocessing as mp, os, subprocess, sys, time
 
@@ -52,8 +57,9 @@ def top_distinct(study, k=5):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--trials", type=int, default=100)
-    ap.add_argument("--study-name", default="p6_apf_mujoco")
-    ap.add_argument("--storage", default=os.path.join(HERE, "environments", "results", "apf_tuning", "p6_apf_study.db"))
+    ap.add_argument("--study-name", default="p6_apf_mujoco_v2")
+    ap.add_argument("--storage", default=os.path.join(HERE, "environments", "results", "apf_tuning", "p6_apf_study_v2.db"))
+    ap.add_argument("--time-cap", type=float, default=eval_apf.TIME_CAP)
     ap.add_argument("--sampler-seed", type=int, default=11)
     ap.add_argument("--obstacles", type=int, nargs="+", default=[10, 20])
     ap.add_argument("--seeds", type=int, nargs="+", default=[11, 12, 13, 14, 15])
@@ -68,7 +74,7 @@ def main():
     settings = {"obstacles": args.obstacles, "seeds": args.seeds, "episodes_per_seed": args.episodes_per_seed,
                 "lidar_noise": args.lidar_noise, "noise_seed": args.noise_seed, "sampler_seed": args.sampler_seed,
                 "ranges": RANGES, "control_dt": eval_apf.CONTROL_DT, "episode_s": eval_apf.EPISODE_S,
-                "collision_cap": eval_apf.COLLISION_CAP}
+                "collision_cap": eval_apf.COLLISION_CAP, "time_cap": args.time_cap}
     url = f"sqlite:///{storage}"
     try:
         n_before = len(optuna.load_study(study_name=args.study_name, storage=url).trials)
@@ -94,19 +100,34 @@ def main():
 
     n_units = len(args.obstacles) * len(args.seeds)
     with mp.get_context("spawn").Pool(args.workers or min(n_units, os.cpu_count() or 1)) as pool:
+        # time reference: the default gains on the same episodes (deterministic, so identical on every resume)
+        ref_summary, ref_rec = eval_apf.evaluate({}, args.obstacles, args.seeds, args.episodes_per_seed,
+                                                 args.lidar_noise, args.noise_seed, pool=pool)
+        ref = {k: ref_summary[k] for k in ("success", "collision", "spl_success", "median_time_s")}
+        if "time_ref" not in study.user_attrs:
+            study.set_user_attr("time_ref", ref)
+        elif study.user_attrs["time_ref"] != json.loads(json.dumps(ref)):
+            sys.exit(f"default-gain reference changed: {study.user_attrs['time_ref']} vs {ref}")
+        print(f"time reference (default gains): {ref}", flush=True)
+
         def objective(trial):
             gains = {k: trial.suggest_float(k, lo, hi, log=True) for k, (lo, hi) in RANGES.items()}
             t0 = time.time()
-            summary, _ = eval_apf.evaluate(gains, args.obstacles, args.seeds, args.episodes_per_seed,
+            summary, rec = eval_apf.evaluate(gains, args.obstacles, args.seeds, args.episodes_per_seed,
                                            args.lidar_noise, args.noise_seed, pool=pool)
+            tr = eval_apf.time_ratio(rec, ref_rec)
+            score = eval_apf.objective(summary["success"], summary["collision"], summary["spl_success"],
+                                       tr, args.time_cap)
             for k in ("success", "collision", "timeout", "spl_all", "spl_success", "median_time_s"):
                 trial.set_user_attr(k, summary[k])
+            trial.set_user_attr("time_ratio", tr)
+            trial.set_user_attr("score_without_time_cap", summary["score"])
             trial.set_user_attr("by_obstacles", summary["by_obstacles"])
             trial.set_user_attr("wall_s", round(time.time() - t0, 1))
-            print(f"trial {trial.number:3d}  score {summary['score']:.4f}  success {summary['success']:.2f}  "
-                  f"collision {summary['collision']:.2f}  spl_s {summary['spl_success']:.3f}  "
+            print(f"trial {trial.number:3d}  score {score:.4f}  success {summary['success']:.2f}  "
+                  f"collision {summary['collision']:.2f}  spl_s {summary['spl_success']:.3f}  time_ratio {tr}  "
                   + " ".join(f"{k}={v:.3g}" for k, v in gains.items()), flush=True)
-            return summary["score"]
+            return score
 
         optuna.logging.set_verbosity(optuna.logging.WARNING)
         if n_left > 0:
@@ -115,20 +136,24 @@ def main():
     base = os.path.splitext(storage)[0]
     with open(base + "_trials.csv", "w", newline="") as f:
         w = csv.writer(f)
-        cols = ["success", "collision", "timeout", "spl_all", "spl_success", "median_time_s"]
+        cols = ["success", "collision", "timeout", "spl_all", "spl_success", "median_time_s", "time_ratio",
+                "score_without_time_cap"]
         w.writerow(["number", "state", "score", *TUNED_KEYS, *cols])
         for t in study.trials:
             w.writerow([t.number, t.state.name, t.value, *[t.params.get(k) for k in TUNED_KEYS],
                         *[t.user_attrs.get(c) for c in cols]])
     top = [{"trial": t.number, "score": t.value, "gains": t.params,
-            **{k: t.user_attrs[k] for k in ("success", "collision", "timeout", "spl_success", "by_obstacles")}}
+            **{k: t.user_attrs[k] for k in ("success", "collision", "timeout", "spl_success", "median_time_s",
+                                            "time_ratio", "by_obstacles")}}
            for t in top_distinct(study)]
     default = study.trials[0]
     out = {"study": args.study_name, "storage": storage, "code_state": study.user_attrs.get("code_state"),
            "optuna_version": study.user_attrs.get("optuna_version"), "settings": study.user_attrs.get("settings"),
+           "time_ref": study.user_attrs.get("time_ref"),
            "n_complete": len(ranked(study)),
            "default": {"trial": default.number, "score": default.value, "gains": default.params,
-                       **{k: default.user_attrs.get(k) for k in ("success", "collision", "timeout", "spl_success")}},
+                       **{k: default.user_attrs.get(k) for k in ("success", "collision", "timeout", "spl_success",
+                                                                  "median_time_s", "time_ratio")}},
            "top5": top}
     with open(base + "_top5.json", "w") as f:
         json.dump(out, f, indent=2)

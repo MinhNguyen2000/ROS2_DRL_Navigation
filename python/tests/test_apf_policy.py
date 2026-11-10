@@ -130,6 +130,22 @@ class Evaluator(unittest.TestCase):
         # any feasible gain set ranks above any infeasible one
         self.assertGreater(eval_apf.objective(0.0, 0.0, 0.0), eval_apf.objective(1.0, 0.02, 1.0))
 
+    def test_time_cap(self):
+        cap = eval_apf.TIME_CAP
+        self.assertAlmostEqual(eval_apf.objective(1.0, 0.0, 0.9, 1.05, cap), 1.009)
+        self.assertAlmostEqual(eval_apf.objective(1.0, 0.0, 0.9, 1.06, cap), 1.009 - 2.0)
+        self.assertAlmostEqual(eval_apf.objective(1.0, 0.0, 0.9, None, cap), 1.009 - 2.0)
+        self.assertAlmostEqual(eval_apf.objective(1.0, 0.0, 0.9, 9.0), 1.009)     # no cap: original objective
+
+    def test_time_ratio_paired(self):
+        def r(ep, ok, t):
+            return {"obstacles": 10, "seed": 11, "episode": ep, "success": ok, "time_s": t}
+        ref = [r(0, True, 10.0), r(1, True, 10.0), r(2, False, 60.0), r(3, True, 10.0)]
+        rec = [r(0, True, 12.0), r(1, True, 10.0), r(2, True, 5.0), r(3, False, 60.0)]
+        self.assertAlmostEqual(eval_apf.time_ratio(rec, ref), 1.1)     # episodes 0 and 1 only
+        self.assertEqual(eval_apf.time_ratio(ref, ref), 1.0)
+        self.assertIsNone(eval_apf.time_ratio([r(0, False, 60.0)], ref))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

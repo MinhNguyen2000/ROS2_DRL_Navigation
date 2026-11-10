@@ -10,8 +10,12 @@ the same start poses, goals and obstacle layouts (common random numbers). Episod
 success within the goal threshold, collision at the obstacle threshold, timeout at 60 s.
 
 Measures, as in eval_policy.py: success, collision and timeout rates; straight-line SPL (failures 0); plus the mean SPL
-over successful episodes and the P6 objective (personal_hub notes/apf_tuning_protocol_20261110.md):
-    score = success + 0.01 * mean SPL of successful episodes, minus 2 when the collision rate is above 1 %.
+over successful episodes and the P6 objective (personal_hub notes/apf_tuning_protocol_20261110.md, amended by
+notes/apf_tuning_protocol_v2_20261110.md):
+    score = success + 0.01 * mean SPL of successful episodes, minus 2 when the collision rate is above 1 %
+            or (v2) when the time ratio to the default gains is above TIME_CAP.
+The time ratio is the median, over the episodes that both this gain set and the defaults reach, of this set's time
+divided by the defaults' time on the same episode (see time_ratio()).
 """
 import argparse, json, multiprocessing as mp, os, sys, time
 
@@ -31,11 +35,26 @@ ENV_KWARGS = {"control_dt": CONTROL_DT, "sim_dt": 0.01, "linear_scale": 0.5, "an
               "is_eval": True, "reward_scale_options": LEGACY_REWARD, "randomization_options": {"randomization_freq": 1},
               "n_ray_groups": 18, "info_pose": True}
 COLLISION_CAP = 0.01
+TIME_CAP = 1.05         # protocol v2: at most 5 % slower than the defaults on the episodes both reach
 IDX_KEYS = ("obs_dx_idx", "obs_dy_idx", "obs_c_theta_idx", "obs_s_theta_idx", "obs_lidar_0_idx")
 
 
-def objective(success, collision, spl_success):
-    return success + 0.01 * spl_success - (2.0 if collision > COLLISION_CAP else 0.0)
+def objective(success, collision, spl_success, time_ratio=None, time_cap=None):
+    """P6 score. Without time_cap this is the original protocol's objective; with it, a time ratio above the cap
+    (or no common successful episode, time_ratio None) makes the gain set infeasible like a collision rate above 1 %."""
+    infeasible = collision > COLLISION_CAP
+    if time_cap is not None:
+        infeasible = infeasible or time_ratio is None or time_ratio > time_cap
+    return success + 0.01 * spl_success - (2.0 if infeasible else 0.0)
+
+
+def time_ratio(rec, ref_rec):
+    """Median of per-episode time ratios (rec / ref_rec) over the episodes both reach; None if there are none.
+    Both record lists must come from the same tuning set (same obstacles, seeds, episodes)."""
+    ref = {(r["obstacles"], r["seed"], r["episode"]): r for r in ref_rec}
+    ratios = [r["time_s"] / ref[k]["time_s"] for r in rec
+              if r["success"] and (k := (r["obstacles"], r["seed"], r["episode"])) in ref and ref[k]["success"]]
+    return round(float(np.median(ratios)), 4) if ratios else None
 
 
 def run_unit(job):
