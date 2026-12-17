@@ -85,7 +85,11 @@ RUN sudo apt-get install -y python3 python3-pip && \
 
 # Install necessary pip packages
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir gymnasium ipykernel
+    pip install --no-cache-dir ipykernel qtwidgets tqdm optuna pyautogui \
+    # versions the P14 policies were trained with (SB3 system_info.txt)
+    gymnasium==1.2.1 mujoco==3.3.6 imageio stable-baselines3==2.7.0 torch==2.9.0 numpy==2.2.6 \
+    # the apt builds of these are compiled against numpy 1.x
+    "matplotlib>=3.8" "pandas>=2.2" "scipy>=1.13" "opencv-python-headless>=4.10,<5"
 
 ################################
 ## ADD ANY CUSTOM SETUP BELOW ##
