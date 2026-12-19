@@ -11,11 +11,11 @@ Goals farther than the arena are outside it, so results at 6 and 8 m end in the 
 reaching the goal; the first action at rest (row field "first") and a path under 0.3 m (a true stall) are the readout.
 """
 import json, os, sys, numpy as np
-ENV = '/home/controlslab/ROS2_DRL_Navigation/python/environments'
+ENV = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'environments')    # was a fixed path, so a worktree probed the main checkout
 OUT = os.path.abspath(sys.argv[1])    # before chdir, so a relative output path is relative to the caller
 sys.path.insert(0, ENV); os.chdir(ENV)
 import gymnasium as gym, nav2d  # noqa
-from stable_baselines3 import TD3
+from stable_baselines3 import SAC, TD3
 from stable_baselines3.common.vec_env import VecNormalize, DummyVecEnv
 import mujoco as mj
 RES = os.path.join(ENV, 'results/Nav2D_TD3_SB3_p14')
@@ -29,7 +29,7 @@ for run in sys.argv[2:] or ['a1_h_s101', 'a1_h_s102', 'a1_h_s103']:
           "info_pose": True, **cfg["env_kwargs"]}
     venv = DummyVecEnv([lambda: gym.make('Nav2D-v0' if mode == 'direct' else 'Nav2D-v1', **kw)])
     venv = VecNormalize.load(f'{d}/norm_stats_1500k.pkl', venv); venv.training = False; venv.norm_reward = False
-    model = TD3.load(f'{d}/run_1500k', env=venv)
+    model = (SAC if cfg['args'].get('algo', 'td3') == 'sac' else TD3).load(f'{d}/run_1500k', env=venv)
     e = venv.venv.envs[0].unwrapped
     e._set_agent_bound(1.0); e._set_goal_bound(1.0)
     rows = []

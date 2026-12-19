@@ -21,7 +21,7 @@ A = ap.parse_args()
 OUT = os.path.abspath(A.out)    # before chdir
 ENV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "environments")
 sys.path.insert(0, ENV); os.chdir(ENV)
-from stable_baselines3 import TD3
+from stable_baselines3 import SAC, TD3
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
 import nav2d  # noqa: F401
@@ -59,7 +59,7 @@ def probe(run):
     env.seed(SEED)
     env = VecNormalize.load(f"{d}/norm_stats_{TAG}.pkl", env); env.training = False; env.norm_reward = False
     env.venv.env_method("_set_agent_bound", 1.0); env.venv.env_method("_set_goal_bound", 1.0)
-    model = TD3.load(f"{d}/run_{TAG}", env=env)
+    model = (SAC if cfg["args"].get("algo", "td3") == "sac" else TD3).load(f"{d}/run_{TAG}", env=env)
     iv, iw, il = (env.venv.get_attr(k)[0] for k in ("obs_v_lin_idx", "obs_v_ang_idx", "obs_lidar_0_idx"))
 
     lo, hi = np.array([0.0, -1.0]), np.array([1.0, 1.0])     # command bounds (normalized v, w)

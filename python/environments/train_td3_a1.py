@@ -9,6 +9,9 @@ personal_hub notes/drl_method_improvement_advice_20261105.md:
   R3  progress and heading terms as potential differences with discount 1 (a signed progress reward)
   R4  continuous obstacle cost instead of the switch at d_safe
 Everything else (obstacles, arena, observation, TD3 network and most hyperparameters) is as in the paper.
+--algo sac (P27) trains SAC on the same environment, reward, budget and shared hyperparameters; TD3's action noise,
+policy delay and target policy noise are dropped and SAC's automatic entropy coefficient (start 1.0, target -2) is
+used. TD3 runs write the same config.json as before, so old runs still resume.
 Each run writes config.json (all options, the seed and the code version) next to its checkpoints.
 """
 import argparse, json, os, subprocess, time
@@ -16,7 +19,7 @@ from datetime import datetime
 
 import numpy as np
 import torch
-from stable_baselines3 import TD3
+from stable_baselines3 import SAC, TD3
 from stable_baselines3.common.noise import NormalActionNoise
 from stable_baselines3.common.vec_env import VecNormalize
 
@@ -71,6 +74,7 @@ def main():
                     help="delta mode: largest change of the normalized linear and angular command per decision")
     ap.add_argument("--delta-down", type=float, default=0.0,
                     help="delta mode, > 0: asymmetric bound, --delta-bound when speeding up and this when slowing down")
+    ap.add_argument("--algo", choices=["td3", "sac"], default="td3")
     args = ap.parse_args()
     env_id = "Nav2D-v0" if args.action_mode == "direct" else "Nav2D-v1"
     delta_opts = {"delta_linear": args.delta_bound, "delta_angular": args.delta_bound, "delta_down": args.delta_down}
@@ -93,7 +97,15 @@ def main():
                  tau=3e-3, gamma=0.99, train_freq=1, gradient_steps=max(1, int(round(args.n_envs * args.utd))),
                  policy_delay=4, target_policy_noise=0.05, target_noise_clip=0.25, act_noise_std=args.act_noise,
                  net_arch=[512, 256])
-    config = {"name": args.name, "seed": args.seed, "args": {k: v for k, v in vars(args).items() if k != "resume"},
+    saved_args = {k: v for k, v in vars(args).items() if k != "resume"}
+    if args.algo == "td3":
+        del saved_args["algo"]      # keeps the config of TD3 runs identical to the runs made before --algo existed
+    else:
+        for k in ("policy_delay", "target_policy_noise", "target_noise_clip", "act_noise_std"):
+            del hyper[k]            # TD3 only
+        del saved_args["act_noise"]
+        hyper.update(ent_coef="auto", target_entropy="auto")
+    config = {"name": args.name, "seed": args.seed, "args": saved_args,
               "env_kwargs": ENV_KWARGS, "reward": reward, "obstacles": OBSTACLES,
               "max_episode_steps": MAX_EPISODE_STEPS, "hyperparameters": hyper}
 
@@ -122,10 +134,12 @@ def main():
         env = VecNormalize.load(os.path.join(run_dir, f"norm_stats_{tag}.pkl"), env)
         env.training = True
         env.norm_reward = False
-        model = TD3.load(os.path.join(run_dir, f"run_{tag}"), env=env, device="cuda", tensorboard_log=tb_dir)
+        model = (TD3 if args.algo == "td3" else SAC).load(os.path.join(run_dir, f"run_{tag}"), env=env, device="cuda",
+                                                          tensorboard_log=tb_dir)
         model.load_replay_buffer(os.path.join(run_dir, "replay_buffer.pkl"))
-        n_actions = env.action_space.shape[0]
-        model.action_noise = NormalActionNoise(mean=np.zeros(n_actions), sigma=args.act_noise * np.ones(n_actions))
+        if args.algo == "td3":
+            n_actions = env.action_space.shape[0]
+            model.action_noise = NormalActionNoise(mean=np.zeros(n_actions), sigma=args.act_noise * np.ones(n_actions))
         progress["resumes"].append({"at_steps": progress["steps"], "total_steps": args.total_steps,
                                     "time": datetime.now().isoformat(timespec="seconds"),
                                     "env_seed": env_seed,
@@ -143,14 +157,19 @@ def main():
                        reward_scale_options=reward, randomization_options=RANDOMIZATION, obstacle_options=OBSTACLES,
                        normalize=True, norm_reward=False, extra_env_kwargs=ENV_KWARGS)
         n_actions = env.get_attr("action_space")[0].shape[0]
-        model = TD3("MlpPolicy", env, learning_rate=hyper["learning_rate"], buffer_size=hyper["buffer_size"],
-                    learning_starts=hyper["learning_starts"], batch_size=hyper["batch_size"], tau=hyper["tau"],
-                    gamma=hyper["gamma"], train_freq=hyper["train_freq"], gradient_steps=hyper["gradient_steps"],
-                    action_noise=NormalActionNoise(mean=np.zeros(n_actions), sigma=args.act_noise * np.ones(n_actions)),
-                    policy_delay=hyper["policy_delay"], target_policy_noise=hyper["target_policy_noise"],
-                    target_noise_clip=hyper["target_noise_clip"], verbose=0, seed=args.seed, device="cuda",
-                    policy_kwargs=dict(activation_fn=torch.nn.ReLU, net_arch=dict(pi=hyper["net_arch"], qf=hyper["net_arch"])),
-                    tensorboard_log=tb_dir)
+        common = dict(learning_rate=hyper["learning_rate"], buffer_size=hyper["buffer_size"],
+                      learning_starts=hyper["learning_starts"], batch_size=hyper["batch_size"], tau=hyper["tau"],
+                      gamma=hyper["gamma"], train_freq=hyper["train_freq"], gradient_steps=hyper["gradient_steps"],
+                      verbose=0, seed=args.seed, device="cuda",
+                      policy_kwargs=dict(activation_fn=torch.nn.ReLU, net_arch=dict(pi=hyper["net_arch"], qf=hyper["net_arch"])),
+                      tensorboard_log=tb_dir)
+        if args.algo == "td3":
+            model = TD3("MlpPolicy", env, **common,
+                        action_noise=NormalActionNoise(mean=np.zeros(n_actions), sigma=args.act_noise * np.ones(n_actions)),
+                        policy_delay=hyper["policy_delay"], target_policy_noise=hyper["target_policy_noise"],
+                        target_noise_clip=hyper["target_noise_clip"])
+        else:
+            model = SAC("MlpPolicy", env, **common, ent_coef=hyper["ent_coef"], target_entropy=hyper["target_entropy"])
 
     def atomic(path, save):
         """write through a temporary name, flush it to disk and rename, so a crash or a hard reset never leaves a
