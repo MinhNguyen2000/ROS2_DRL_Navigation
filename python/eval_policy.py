@@ -1,4 +1,4 @@
-"""Evaluate one TD3 (or, from its config.json, SAC) checkpoint in the MuJoCo Nav2D environment and print one JSON line.
+"""Evaluate one TD3 (or, from its config.json, SAC or PPO) checkpoint in the MuJoCo Nav2D environment and print one JSON line.
 
     .venv/bin/python python/eval_policy.py --ckpt-dir <dir with run_<tag>.zip and norm_stats_<tag>.pkl> --tag 1000 \
         --mode direct [--config <dir>/config.json] [--episodes 1000] [--envs 20] [--obstacles 10] [--seed 73]
@@ -18,10 +18,11 @@ ENV_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "environments
 sys.path.insert(0, ENV_DIR)
 os.chdir(ENV_DIR)
 
-from stable_baselines3 import SAC, TD3
+from stable_baselines3 import PPO, SAC, TD3
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
 import nav2d  # noqa: F401
+import ppo_policy  # noqa: F401  (PPO.load needs TanhMeanPolicy importable)
 
 LEGACY_REWARD = {"rew_dist_scale": 0.0, "rew_dist_approach_scale": 200.0, "rew_head_scale": 0.0,
                  "rew_head_approach_scale": 200.0, "rew_obs_align_scale": 0.5, "rew_obs_dist_scale": 0.0,
@@ -47,7 +48,7 @@ def main():
     algo = "td3"
     if args.config:
         cfg = json.load(open(args.config))
-        algo = cfg["args"].get("algo", "td3")       # P27: SAC runs record --algo sac; older configs are TD3
+        algo = cfg["args"].get("algo", "td3")       # P27/P28: SAC and PPO runs record --algo; older configs are TD3
         reward, max_steps, extra = cfg["reward"], cfg["max_episode_steps"], dict(cfg["env_kwargs"])
         # A1 runs record their action mode and delta bound; older configs (direct only) fall back to the flags
         args.mode = cfg["args"].get("action_mode", args.mode)
@@ -72,7 +73,7 @@ def main():
     env.norm_reward = False
     env.venv.env_method("_set_agent_bound", 1.0)
     env.venv.env_method("_set_goal_bound", 1.0)
-    model = (SAC if algo == "sac" else TD3).load(os.path.join(args.ckpt_dir, f"run_{args.tag}"), env=env)
+    model = {"td3": TD3, "sac": SAC, "ppo": PPO}[algo].load(os.path.join(args.ckpt_dir, f"run_{args.tag}"), env=env)
     dt = float(env.venv.get_attr("dt")[0])
 
     n = args.envs

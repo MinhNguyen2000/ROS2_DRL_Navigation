@@ -12,6 +12,12 @@ Everything else (obstacles, arena, observation, TD3 network and most hyperparame
 --algo sac (P27) trains SAC on the same environment, reward, budget and shared hyperparameters; TD3's action noise,
 policy delay and target policy noise are dropped and SAC's automatic entropy coefficient (start 1.0, target -2) is
 used. TD3 runs write the same config.json as before, so old runs still resume.
+--algo ppo (P28) trains PPO the same way: the shared settings (environment, reward, budget, learning rate, gamma,
+network, observation normalisation) stay; the off-policy settings (replay buffer, learning_starts, tau, utd, train_freq,
+twin critics, TD3 noise) do not apply; PPO's own settings are SB3's defaults except batch 256 (as TD3), and the actor
+is ppo_policy.TanhMeanPolicy so its deterministic action is the network policy_node runs. PPO collects whole rollouts
+(n_steps x n_envs steps), so each checkpoint is taken at the first rollout boundary past its 100k mark; progress.json
+records the real num_timesteps.
 Each run writes config.json (all options, the seed and the code version) next to its checkpoints.
 """
 import argparse, json, os, subprocess, time
@@ -19,12 +25,13 @@ from datetime import datetime
 
 import numpy as np
 import torch
-from stable_baselines3 import SAC, TD3
+from stable_baselines3 import PPO, SAC, TD3
 from stable_baselines3.common.noise import NormalActionNoise
 from stable_baselines3.common.vec_env import VecNormalize
 
 import nav2d  # noqa: F401  (registers Nav2D-v0 and Nav2D-v1)
 from utils import make_env
+from ppo_policy import TanhMeanPolicy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -74,7 +81,8 @@ def main():
                     help="delta mode: largest change of the normalized linear and angular command per decision")
     ap.add_argument("--delta-down", type=float, default=0.0,
                     help="delta mode, > 0: asymmetric bound, --delta-bound when speeding up and this when slowing down")
-    ap.add_argument("--algo", choices=["td3", "sac"], default="td3")
+    ap.add_argument("--algo", choices=["td3", "sac", "ppo"], default="td3")
+    ap.add_argument("--device", default="cpu", help="ppo only (td3 and sac always use cuda)")
     args = ap.parse_args()
     env_id = "Nav2D-v0" if args.action_mode == "direct" else "Nav2D-v1"
     delta_opts = {"delta_linear": args.delta_bound, "delta_angular": args.delta_bound, "delta_down": args.delta_down}
@@ -99,12 +107,17 @@ def main():
                  net_arch=[512, 256])
     saved_args = {k: v for k, v in vars(args).items() if k != "resume"}
     if args.algo == "td3":
-        del saved_args["algo"]      # keeps the config of TD3 runs identical to the runs made before --algo existed
-    else:
+        del saved_args["algo"], saved_args["device"]      # keeps the config of TD3 runs identical to the runs made before --algo existed
+    elif args.algo == "sac":
         for k in ("policy_delay", "target_policy_noise", "target_noise_clip", "act_noise_std"):
             del hyper[k]            # TD3 only
-        del saved_args["act_noise"]
+        del saved_args["act_noise"], saved_args["device"]
         hyper.update(ent_coef="auto", target_entropy="auto")
+    else:                           # ppo: on-policy, so the replay and target-network settings do not exist
+        for k in ("act_noise", "utd", "learning_starts"):
+            del saved_args[k]
+        hyper = dict(learning_rate=args.lr, gamma=0.99, batch_size=256, net_arch=[512, 256], n_steps=2048, n_epochs=10,
+                     gae_lambda=0.95, clip_range=0.2, ent_coef=0.0, vf_coef=0.5, max_grad_norm=0.5, log_std_init=0.0)
     config = {"name": args.name, "seed": args.seed, "args": saved_args,
               "env_kwargs": ENV_KWARGS, "reward": reward, "obstacles": OBSTACLES,
               "max_episode_steps": MAX_EPISODE_STEPS, "hyperparameters": hyper}
@@ -112,8 +125,9 @@ def main():
     if resuming:
         with open(os.path.join(run_dir, "config.json")) as f:
             saved = json.load(f)
-        # every setting must match the folder's config.json, except --total-steps (a run may be extended)
-        same = lambda d: {k: v for k, v in d.items() if k != "total_steps"}
+        # every setting must match the folder's config.json, except --total-steps (a run may be extended) and
+        # --device (ppo only; where it runs, not what it learns)
+        same = lambda d: {k: v for k, v in d.items() if k not in ("total_steps", "device")}
         for key in ("seed", "args", "env_kwargs", "reward", "obstacles", "max_episode_steps", "hyperparameters"):
             new_value, old_value = json.loads(json.dumps(config[key])), saved[key]
             if key == "args":
@@ -134,19 +148,21 @@ def main():
         env = VecNormalize.load(os.path.join(run_dir, f"norm_stats_{tag}.pkl"), env)
         env.training = True
         env.norm_reward = False
-        model = (TD3 if args.algo == "td3" else SAC).load(os.path.join(run_dir, f"run_{tag}"), env=env, device="cuda",
-                                                          tensorboard_log=tb_dir)
-        model.load_replay_buffer(os.path.join(run_dir, "replay_buffer.pkl"))
+        algo_cls = {"td3": TD3, "sac": SAC, "ppo": PPO}[args.algo]
+        model = algo_cls.load(os.path.join(run_dir, f"run_{tag}"), env=env, tensorboard_log=tb_dir,
+                              device=args.device if args.algo == "ppo" else "cuda")
+        if args.algo != "ppo":
+            model.load_replay_buffer(os.path.join(run_dir, "replay_buffer.pkl"))
         if args.algo == "td3":
             n_actions = env.action_space.shape[0]
             model.action_noise = NormalActionNoise(mean=np.zeros(n_actions), sigma=args.act_noise * np.ones(n_actions))
         progress["resumes"].append({"at_steps": progress["steps"], "total_steps": args.total_steps,
                                     "time": datetime.now().isoformat(timespec="seconds"),
                                     "env_seed": env_seed,
-                                    # ReplayBuffer.size() counts rows of n_envs transitions each
-                                    "buffer_transitions": int(model.replay_buffer.size() * model.n_envs),
                                     "code": git_state()})
-        print(f"{args.name}: resumed from {tag} ({model.num_timesteps} steps, buffer {model.replay_buffer.size() * model.n_envs} transitions)", flush=True)
+        if args.algo != "ppo":      # ReplayBuffer.size() counts rows of n_envs transitions each
+            progress["resumes"][-1]["buffer_transitions"] = int(model.replay_buffer.size() * model.n_envs)
+        print(f"{args.name}: resumed from {tag} ({model.num_timesteps} steps)", flush=True)
     else:
         config["code"] = git_state()
         config["started"] = datetime.now().isoformat(timespec="seconds")
@@ -157,18 +173,25 @@ def main():
                        reward_scale_options=reward, randomization_options=RANDOMIZATION, obstacle_options=OBSTACLES,
                        normalize=True, norm_reward=False, extra_env_kwargs=ENV_KWARGS)
         n_actions = env.get_attr("action_space")[0].shape[0]
-        common = dict(learning_rate=hyper["learning_rate"], buffer_size=hyper["buffer_size"],
-                      learning_starts=hyper["learning_starts"], batch_size=hyper["batch_size"], tau=hyper["tau"],
-                      gamma=hyper["gamma"], train_freq=hyper["train_freq"], gradient_steps=hyper["gradient_steps"],
-                      verbose=0, seed=args.seed, device="cuda",
-                      policy_kwargs=dict(activation_fn=torch.nn.ReLU, net_arch=dict(pi=hyper["net_arch"], qf=hyper["net_arch"])),
-                      tensorboard_log=tb_dir)
+        if args.algo == "ppo":
+            model = PPO(TanhMeanPolicy, env, **{k: hyper[k] for k in ("learning_rate", "gamma", "batch_size", "n_steps",
+                        "n_epochs", "gae_lambda", "clip_range", "ent_coef", "vf_coef", "max_grad_norm")},
+                        device=args.device, verbose=0, seed=args.seed, tensorboard_log=tb_dir,
+                        policy_kwargs=dict(activation_fn=torch.nn.ReLU, log_std_init=hyper["log_std_init"],
+                                           net_arch=dict(pi=hyper["net_arch"], vf=hyper["net_arch"])))
+        else:
+            common = dict(learning_rate=hyper["learning_rate"], buffer_size=hyper["buffer_size"],
+                          learning_starts=hyper["learning_starts"], batch_size=hyper["batch_size"], tau=hyper["tau"],
+                          gamma=hyper["gamma"], train_freq=hyper["train_freq"], gradient_steps=hyper["gradient_steps"],
+                          verbose=0, seed=args.seed, device="cuda",
+                          policy_kwargs=dict(activation_fn=torch.nn.ReLU, net_arch=dict(pi=hyper["net_arch"], qf=hyper["net_arch"])),
+                          tensorboard_log=tb_dir)
         if args.algo == "td3":
             model = TD3("MlpPolicy", env, **common,
                         action_noise=NormalActionNoise(mean=np.zeros(n_actions), sigma=args.act_noise * np.ones(n_actions)),
                         policy_delay=hyper["policy_delay"], target_policy_noise=hyper["target_policy_noise"],
                         target_noise_clip=hyper["target_noise_clip"])
-        else:
+        elif args.algo == "sac":
             model = SAC("MlpPolicy", env, **common, ent_coef=hyper["ent_coef"], target_entropy=hyper["target_entropy"])
 
     def atomic(path, save):
@@ -192,7 +215,8 @@ def main():
         # SB3 appends .zip and .pkl itself, so save to the bare temporary name and rename the file it wrote
         atomic(os.path.join(run_dir, f"run_{tag}.zip"), lambda tmp: (model.save(tmp[:-4]), os.replace(tmp[:-4] + ".zip", tmp)))
         atomic(os.path.join(run_dir, f"norm_stats_{tag}.pkl"), lambda tmp: model.get_env().save(tmp))
-        atomic(os.path.join(run_dir, "replay_buffer.pkl"), lambda tmp: (model.save_replay_buffer(tmp[:-4]), os.replace(tmp[:-4] + ".pkl", tmp)))
+        if args.algo != "ppo":
+            atomic(os.path.join(run_dir, "replay_buffer.pkl"), lambda tmp: (model.save_replay_buffer(tmp[:-4]), os.replace(tmp[:-4] + ".pkl", tmp)))
         progress.update(steps=target, last_tag=tag, num_timesteps=int(model.num_timesteps),
                         updated=datetime.now().isoformat(timespec="seconds"))
         atomic(progress_path, lambda tmp: write_json(tmp, progress))
