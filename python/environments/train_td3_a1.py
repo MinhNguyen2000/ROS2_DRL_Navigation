@@ -88,6 +88,7 @@ def main():
     ap.add_argument("--ppo-ent-coef", type=float, default=None, help="entropy coefficient (pilot: 0)")
     ap.add_argument("--ppo-n-epochs", type=int, default=None, help="epochs per rollout (pilot: 10)")
     ap.add_argument("--ppo-std-min", type=float, default=None, help="floor on the Gaussian std, in action units (pilot: none)")
+    ap.add_argument("--ppo-n-steps", type=int, default=None, help="steps per environment per rollout (pilot: 2048); n-envs x this must divide by 256")
     args = ap.parse_args()
     env_id = "Nav2D-v0" if args.action_mode == "direct" else "Nav2D-v1"
     delta_opts = {"delta_linear": args.delta_bound, "delta_angular": args.delta_bound, "delta_down": args.delta_down}
@@ -112,11 +113,11 @@ def main():
                  net_arch=[512, 256])
     saved_args = {k: v for k, v in vars(args).items() if k != "resume"}
     if args.algo == "td3":
-        for k in ("ppo_target_kl", "ppo_ent_coef", "ppo_n_epochs", "ppo_std_min"):
+        for k in ("ppo_target_kl", "ppo_ent_coef", "ppo_n_epochs", "ppo_std_min", "ppo_n_steps"):
             del saved_args[k]
         del saved_args["algo"], saved_args["device"]      # keeps the config of TD3 runs identical to the runs made before --algo existed
     elif args.algo == "sac":
-        for k in ("ppo_target_kl", "ppo_ent_coef", "ppo_n_epochs", "ppo_std_min"):
+        for k in ("ppo_target_kl", "ppo_ent_coef", "ppo_n_epochs", "ppo_std_min", "ppo_n_steps"):
             del saved_args[k]
         for k in ("policy_delay", "target_policy_noise", "target_noise_clip", "act_noise_std"):
             del hyper[k]            # TD3 only
@@ -129,7 +130,7 @@ def main():
                      gae_lambda=0.95, clip_range=0.2, ent_coef=0.0, vf_coef=0.5, max_grad_norm=0.5, log_std_init=0.0)
         # the deviations from the pilot: only the ones that are set, so a default run has the pilot's config exactly
         for flag, key in (("ppo_target_kl", "target_kl"), ("ppo_ent_coef", "ent_coef"), ("ppo_n_epochs", "n_epochs"),
-                          ("ppo_std_min", "std_min")):
+                          ("ppo_std_min", "std_min"), ("ppo_n_steps", "n_steps")):
             if saved_args[flag] is None:
                 del saved_args[flag]
             else:
