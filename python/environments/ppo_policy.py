@@ -6,6 +6,8 @@ std, SB3's default) and SB3 clips the sample to the action space. The rescale ha
 weights are the two hidden layers and the output Linear only.
 Kept in its own module so PPO.load finds the class in training, evaluation, probes and export.
 """
+import math
+
 import torch
 from torch import nn
 from stable_baselines3.common.policies import ActorCriticPolicy
@@ -23,6 +25,19 @@ class TanhRescale(nn.Module):
 
 
 class TanhMeanPolicy(ActorCriticPolicy):
+    """std_min (optional): floor on the Gaussian std, in action units. The sampling std and the ratio in the PPO loss use
+    max(std, std_min); the stored log_std gets no gradient below the floor, so TensorBoard's train/std (the raw parameter)
+    can read lower than the std that is used. None (the default) is the unchanged P28 pilot behaviour."""
+
+    def __init__(self, *args, std_min=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.log_std_min = None if std_min is None else math.log(std_min)
+
+    def _get_action_dist_from_latent(self, latent_pi):
+        mean_actions = self.action_net(latent_pi)
+        log_std = self.log_std if self.log_std_min is None else torch.clamp(self.log_std, min=self.log_std_min)
+        return self.action_dist.proba_distribution(mean_actions, log_std)
+
     def _build(self, lr_schedule):
         super()._build(lr_schedule)
         self.action_net = nn.Sequential(self.action_net, TanhRescale(self.action_space.low, self.action_space.high))

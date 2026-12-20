@@ -83,6 +83,11 @@ def main():
                     help="delta mode, > 0: asymmetric bound, --delta-bound when speeding up and this when slowing down")
     ap.add_argument("--algo", choices=["td3", "sac", "ppo"], default="td3")
     ap.add_argument("--device", default="cpu", help="ppo only (td3 and sac always use cuda)")
+    # ppo only, all default to None = the P28 pilot settings; a value set here is a stated deviation (saved in config.json)
+    ap.add_argument("--ppo-target-kl", type=float, default=None, help="stop the epochs of an update once approx KL exceeds 1.5 x this")
+    ap.add_argument("--ppo-ent-coef", type=float, default=None, help="entropy coefficient (pilot: 0)")
+    ap.add_argument("--ppo-n-epochs", type=int, default=None, help="epochs per rollout (pilot: 10)")
+    ap.add_argument("--ppo-std-min", type=float, default=None, help="floor on the Gaussian std, in action units (pilot: none)")
     args = ap.parse_args()
     env_id = "Nav2D-v0" if args.action_mode == "direct" else "Nav2D-v1"
     delta_opts = {"delta_linear": args.delta_bound, "delta_angular": args.delta_bound, "delta_down": args.delta_down}
@@ -107,8 +112,12 @@ def main():
                  net_arch=[512, 256])
     saved_args = {k: v for k, v in vars(args).items() if k != "resume"}
     if args.algo == "td3":
+        for k in ("ppo_target_kl", "ppo_ent_coef", "ppo_n_epochs", "ppo_std_min"):
+            del saved_args[k]
         del saved_args["algo"], saved_args["device"]      # keeps the config of TD3 runs identical to the runs made before --algo existed
     elif args.algo == "sac":
+        for k in ("ppo_target_kl", "ppo_ent_coef", "ppo_n_epochs", "ppo_std_min"):
+            del saved_args[k]
         for k in ("policy_delay", "target_policy_noise", "target_noise_clip", "act_noise_std"):
             del hyper[k]            # TD3 only
         del saved_args["act_noise"], saved_args["device"]
@@ -118,6 +127,13 @@ def main():
             del saved_args[k]
         hyper = dict(learning_rate=args.lr, gamma=0.99, batch_size=256, net_arch=[512, 256], n_steps=2048, n_epochs=10,
                      gae_lambda=0.95, clip_range=0.2, ent_coef=0.0, vf_coef=0.5, max_grad_norm=0.5, log_std_init=0.0)
+        # the deviations from the pilot: only the ones that are set, so a default run has the pilot's config exactly
+        for flag, key in (("ppo_target_kl", "target_kl"), ("ppo_ent_coef", "ent_coef"), ("ppo_n_epochs", "n_epochs"),
+                          ("ppo_std_min", "std_min")):
+            if saved_args[flag] is None:
+                del saved_args[flag]
+            else:
+                hyper[key] = saved_args[flag]
     config = {"name": args.name, "seed": args.seed, "args": saved_args,
               "env_kwargs": ENV_KWARGS, "reward": reward, "obstacles": OBSTACLES,
               "max_episode_steps": MAX_EPISODE_STEPS, "hyperparameters": hyper}
@@ -176,9 +192,11 @@ def main():
         if args.algo == "ppo":
             model = PPO(TanhMeanPolicy, env, **{k: hyper[k] for k in ("learning_rate", "gamma", "batch_size", "n_steps",
                         "n_epochs", "gae_lambda", "clip_range", "ent_coef", "vf_coef", "max_grad_norm")},
+                        target_kl=hyper.get("target_kl"),
                         device=args.device, verbose=0, seed=args.seed, tensorboard_log=tb_dir,
                         policy_kwargs=dict(activation_fn=torch.nn.ReLU, log_std_init=hyper["log_std_init"],
-                                           net_arch=dict(pi=hyper["net_arch"], vf=hyper["net_arch"])))
+                                           net_arch=dict(pi=hyper["net_arch"], vf=hyper["net_arch"]),
+                                           **({"std_min": hyper["std_min"]} if "std_min" in hyper else {})))
         else:
             common = dict(learning_rate=hyper["learning_rate"], buffer_size=hyper["buffer_size"],
                           learning_starts=hyper["learning_starts"], batch_size=hyper["batch_size"], tau=hyper["tau"],

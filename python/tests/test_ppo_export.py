@@ -72,6 +72,35 @@ class PpoExport(unittest.TestCase):
         self.check(loaded)
         self.assertTrue(torch.equal(loaded.policy.action_net[1].low, torch.tensor([0.0, -1.0])))
 
+    def test_std_floor_and_options(self):
+        """std_min floors the std that is sampled and used in the loss, survives save and load, and leaves the exported
+        mean untouched; target_kl is passed through"""
+        torch.manual_seed(0)
+        model = PPO(TanhMeanPolicy, Dummy(), device="cpu", seed=0, n_steps=64, batch_size=32, n_epochs=2, target_kl=0.03,
+                    policy_kwargs=dict(net_arch=dict(pi=[512, 256], vf=[512, 256]), activation_fn=torch.nn.ReLU, std_min=0.1))
+        with torch.no_grad():
+            model.policy.log_std.fill_(-5.0)                 # raw parameter far below the floor
+        obs = torch.zeros(3, 27)
+        std = model.policy.get_distribution(obs).distribution.stddev
+        self.assertTrue(torch.allclose(std, torch.full_like(std, 0.1)))
+        model.learn(128)
+        self.check(model)
+        with tempfile.TemporaryDirectory() as d:
+            model.save(os.path.join(d, "m"))
+            loaded = PPO.load(os.path.join(d, "m"), device="cpu")
+        self.assertEqual(loaded.target_kl, 0.03)
+        std = loaded.policy.get_distribution(obs).distribution.stddev
+        self.assertTrue(torch.all(std >= 0.1 - 1e-6))
+        self.check(loaded)
+
+    def test_default_has_no_floor(self):
+        model = make(Dummy())
+        self.assertIsNone(model.policy.log_std_min)
+        with torch.no_grad():
+            model.policy.log_std.fill_(-5.0)
+        std = model.policy.get_distribution(torch.zeros(1, 27)).distribution.stddev
+        self.assertLess(float(std.max()), 0.01)
+
     def test_other_architecture_is_refused(self):
         model = PPO(TanhMeanPolicy, Dummy(), device="cpu", policy_kwargs=dict(net_arch=dict(pi=[64], vf=[64])))
         with self.assertRaises(AssertionError):
