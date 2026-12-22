@@ -89,6 +89,7 @@ def main():
     ap.add_argument("--ppo-n-epochs", type=int, default=None, help="epochs per rollout (pilot: 10)")
     ap.add_argument("--ppo-std-min", type=float, default=None, help="floor on the Gaussian std, in action units (pilot: none)")
     ap.add_argument("--ppo-n-steps", type=int, default=None, help="steps per environment per rollout (pilot: 2048); n-envs x this must divide by 256")
+    ap.add_argument("--ppo-norm-reward", action="store_const", const=True, default=None, help="also normalise rewards (VecNormalize norm_reward; pilot: off)")
     args = ap.parse_args()
     env_id = "Nav2D-v0" if args.action_mode == "direct" else "Nav2D-v1"
     delta_opts = {"delta_linear": args.delta_bound, "delta_angular": args.delta_bound, "delta_down": args.delta_down}
@@ -113,11 +114,11 @@ def main():
                  net_arch=[512, 256])
     saved_args = {k: v for k, v in vars(args).items() if k != "resume"}
     if args.algo == "td3":
-        for k in ("ppo_target_kl", "ppo_ent_coef", "ppo_n_epochs", "ppo_std_min", "ppo_n_steps"):
+        for k in ("ppo_target_kl", "ppo_ent_coef", "ppo_n_epochs", "ppo_std_min", "ppo_n_steps", "ppo_norm_reward"):
             del saved_args[k]
         del saved_args["algo"], saved_args["device"]      # keeps the config of TD3 runs identical to the runs made before --algo existed
     elif args.algo == "sac":
-        for k in ("ppo_target_kl", "ppo_ent_coef", "ppo_n_epochs", "ppo_std_min", "ppo_n_steps"):
+        for k in ("ppo_target_kl", "ppo_ent_coef", "ppo_n_epochs", "ppo_std_min", "ppo_n_steps", "ppo_norm_reward"):
             del saved_args[k]
         for k in ("policy_delay", "target_policy_noise", "target_noise_clip", "act_noise_std"):
             del hyper[k]            # TD3 only
@@ -130,7 +131,7 @@ def main():
                      gae_lambda=0.95, clip_range=0.2, ent_coef=0.0, vf_coef=0.5, max_grad_norm=0.5, log_std_init=0.0)
         # the deviations from the pilot: only the ones that are set, so a default run has the pilot's config exactly
         for flag, key in (("ppo_target_kl", "target_kl"), ("ppo_ent_coef", "ent_coef"), ("ppo_n_epochs", "n_epochs"),
-                          ("ppo_std_min", "std_min"), ("ppo_n_steps", "n_steps")):
+                          ("ppo_std_min", "std_min"), ("ppo_n_steps", "n_steps"), ("ppo_norm_reward", "norm_reward")):
             if saved_args[flag] is None:
                 del saved_args[flag]
             else:
@@ -164,7 +165,7 @@ def main():
                        normalize=False, extra_env_kwargs=ENV_KWARGS)
         env = VecNormalize.load(os.path.join(run_dir, f"norm_stats_{tag}.pkl"), env)
         env.training = True
-        env.norm_reward = False
+        env.norm_reward = hyper.get("norm_reward", False)
         algo_cls = {"td3": TD3, "sac": SAC, "ppo": PPO}[args.algo]
         model = algo_cls.load(os.path.join(run_dir, f"run_{tag}"), env=env, tensorboard_log=tb_dir,
                               device=args.device if args.algo == "ppo" else "cuda")
@@ -188,7 +189,7 @@ def main():
         progress = {"steps": 0, "last_tag": None, "resumes": []}
         env = make_env(env_id=env_id, delta_bound_options=delta_opts, n_proc=args.n_envs, seed=args.seed, max_episode_steps=MAX_EPISODE_STEPS,
                        reward_scale_options=reward, randomization_options=RANDOMIZATION, obstacle_options=OBSTACLES,
-                       normalize=True, norm_reward=False, extra_env_kwargs=ENV_KWARGS)
+                       normalize=True, norm_reward=hyper.get("norm_reward", False), extra_env_kwargs=ENV_KWARGS)
         n_actions = env.get_attr("action_space")[0].shape[0]
         if args.algo == "ppo":
             model = PPO(TanhMeanPolicy, env, **{k: hyper[k] for k in ("learning_rate", "gamma", "batch_size", "n_steps",
