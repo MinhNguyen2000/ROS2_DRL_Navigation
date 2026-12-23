@@ -4,7 +4,8 @@ every decision is recorded: the applied command, the requested change and the ne
 With LIMIT > 0 a direct run's command is moved at most LIMIT per decision toward the policy's output (the delta mode's
 acceleration limit imposed on the direct policy). With --down D as well, the limit is asymmetric: LIMIT when the command
 moves away from zero (speeding up), D when it moves toward zero (slowing down), stopping at zero when the output is on
-the other side (asym below). Writes one JSON: a summary per run and the last 2 s of every collision.
+the other side (asym below). Delta runs are replayed with the bound they were trained with, symmetric or asymmetric
+(delta_down in config.json). Writes one JSON: a summary per run and the last 2 s of every collision.
 
     .venv/bin/python python/probe_collisions.py <out.json> <obstacles> <limit, 0 = none> <run folders...>
                                                 [--tag 1500k] [--seed 1073] [--down D]
@@ -24,7 +25,7 @@ sys.path.insert(0, ENV); os.chdir(ENV)
 from stable_baselines3 import SAC, TD3
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
-import nav2d  # noqa: F401
+from nav2d import asym_delta    # the import also registers the envs
 
 OBST, LIMIT, DOWN, TAG, RUNS, SEED = A.obstacles, A.limit, A.down, A.tag, A.runs, A.seed
 RES = os.path.join(ENV, "results/Nav2D_TD3_SB3_p14")
@@ -48,12 +49,14 @@ assert np.allclose(_c, [0.1, 0.3, 0.45, 0.1, -0.15, 0.4]), _c     # up, down, sm
 def probe(run):
     d = f"{RES}/{run}"; cfg = json.load(open(f"{d}/config.json"))
     mode, B = cfg["args"].get("action_mode", "direct"), cfg["args"].get("delta_bound", 0.05)
+    down = cfg["args"].get("delta_down", 0.0)       # > 0: the run was trained with the asymmetric delta bound
     assert LIMIT == 0 or mode == "direct", "the limit is for direct runs"
     env = make_vec_env("Nav2D-v0" if mode == "direct" else "Nav2D-v1", n_envs=N, seed=SEED,
                        env_kwargs={"max_episode_steps": cfg["max_episode_steps"], "is_eval": True,
                                    "reward_scale_options": cfg["reward"], "randomization_options": {"randomization_freq": 1},
                                    "obstacle_options": {"n_obstacles": OBST}, "n_ray_groups": 18,
-                                   "delta_bound_options": {"delta_linear": B, "delta_angular": B}, "info_pose": True,
+                                   "delta_bound_options": {"delta_linear": B, "delta_angular": B, "delta_down": down},
+                                   "info_pose": True,
                                    **cfg["env_kwargs"]},
                        vec_env_cls=SubprocVecEnv, vec_env_kwargs=dict(start_method="forkserver"))
     env.seed(SEED)
@@ -70,7 +73,11 @@ def probe(run):
     while counts.min() < QUOTA:
         act, _ = model.predict(obs, deterministic=True)
         last = raw[:, [iv, iw]].astype(np.float64)
-        if mode == "delta":
+        if mode == "delta" and down > 0:                # action = fraction of the allowed change
+            cmd = np.clip(asym_delta(last, np.clip(act, -1.0, 1.0), B, down), lo, hi)
+            req = cmd - last
+            sat = (act[:, 0] <= -0.99) | (np.abs(act[:, 1]) >= 0.99)        # full braking or full turn-rate change
+        elif mode == "delta":
             req = act.astype(np.float64)                    # requested change per decision
             cmd = np.clip(last + req, lo, hi)
             sat = (act[:, 0] <= -0.99 * B) | (np.abs(act[:, 1]) >= 0.99 * B)    # full braking or full turn-rate change
@@ -88,6 +95,8 @@ def probe(run):
                 act = cmd.astype(np.float32)
         obs, _, dones, infos = env.step(act)
         raw = env.get_original_obs()
+        # the recorded command must be the one the env applied (finished episodes already hold the reset observation)
+        assert np.allclose(raw[~dones][:, [iv, iw]], cmd[~dones], atol=1e-5), "replayed command differs from the env's"
         for i in range(N):
             # nav2d returns its observation buffer in place, so SB3's terminal_observation already holds the next
             # episode's reset state: the distance after the last decision is not available
@@ -107,7 +116,7 @@ def probe(run):
 
     s = np.array([r[:2] + (np.nan if r[2] is None else r[2],) + r[3:] for r in steps], float)
     nr = s[:, 2] < NEAR
-    out = {"run": run, "mode": mode, "bound": B, "limit": LIMIT, "down": DOWN, "seed": SEED, "obstacles": OBST, "tag": TAG,
+    out = {"run": run, "mode": mode, "bound": B, "limit": LIMIT, "down": DOWN, "delta_down": down, "seed": SEED, "obstacles": OBST, "tag": TAG,
            "episodes": len(eps),
            "success_pct": 100 * eps.count("success") / len(eps), "collision_pct": 100 * eps.count("collision") / len(eps),
            "timeout_pct": 100 * eps.count("timeout") / len(eps),
